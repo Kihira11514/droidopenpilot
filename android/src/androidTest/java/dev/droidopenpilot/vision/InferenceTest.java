@@ -71,12 +71,30 @@ public class InferenceTest {
                 for (int i=0;i<frame.length;i++) frame[i]+=17;
                 float[] second=model.predict(frame);
                 double expected=switch(net) {
+                    case STAR -> -1.584334;
+                    case ARNE -> -1.682969;
+                    case SATO -> -1.679320;
                     case DRAGON -> -1.475759;
                     case ICHIRO -> -1.473804;
                     case CHEDDAR -> -1.527318;
                     default -> -1.719613;
                 };
                 assertEquals(net.title,expected,second[66],.04);
+            }
+        }
+    }
+
+    @Test public void fallbackUsesSameSplitWeightsOnCpu() throws Exception {
+        AssetManager assets=InstrumentationRegistry.getInstrumentation().getTargetContext().getAssets();
+        byte[] frame=new byte[2*Projection.FRAME];
+        for (int i=0;i<frame.length;i++) frame[i]=(byte)(i/113);
+        for (Network net:new Network[]{Network.STAR,Network.DRAGON,Network.CHEDDAR,Network.SMOKED}) {
+            try (Supercombo m=Supercombo.cpu(assets,net)) {
+                assertFalse(m.accelerated());
+                float[] y=m.predict(frame);
+                assertEquals(net.title,net.left,y[66],.04f);
+                assertEquals(net.title,net.score,y[531],.1f);
+                assertEquals(net.title,net.distance,y[1052],.1f);
             }
         }
     }

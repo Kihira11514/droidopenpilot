@@ -27,6 +27,23 @@ final class Optics {
         return true;
     }
 
+    /** Camera2 returns a per-capture K on some autofocus cameras. Use it only
+     * in the native sensor coordinate system, with bounded jitter for stable maps. */
+    static float[] selectIntrinsics(float[] fixed,float[] previous,float[] measured,int w,int h) {
+        if (!finite(measured,5) || w<=0 || h<=0 || measured[0]<w*.1 || measured[1]<h*.1
+                || measured[0]>w*10. || measured[1]>h*10. || measured[2]<=0 || measured[2]>=w
+                || measured[3]<=0 || measured[3]>=h) return fixed;
+        if (finite(fixed,5) && fixed[0]>0 && fixed[1]>0) {
+            for (int i=0;i<2;i++) if (Math.abs(measured[i]-fixed[i])>fixed[i]*.2) return fixed;
+        }
+        if (finite(previous,5) && previous[0]>0 && previous[1]>0) {
+            boolean close=true;
+            for (int i=0;i<5;i++) close &= Math.abs(previous[i]-measured[i])<=1;
+            if (close) return previous;
+        }
+        return measured;
+    }
+
     static double[] matrix(float[] q) {
         if (!finite(q,4)) return null;
         double x=q[0],y=q[1],z=q[2],w=q[3], n=x*x+y*y+z*z+w*w;

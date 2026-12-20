@@ -3,9 +3,10 @@ package dev.droidopenpilot.vision;
 /** Receive-only telemetry. All timestamps use elapsedRealtimeNanos, never wall time. */
 final class Signals {
     enum Profile {
-        NONE("車速信号なし"), MQB("VW MQB"), EVO("VW MQB Evo"), MEB("VW MEB / MEB 2024（ESP_21）"),
+        NONE("車速信号なし"), MQB("VW MQB"), EVO("VW MQB Evo"), MEB("VW MEB（ESP_21）"),
+        MEB24("VW MEB 2024（黒Panda は ESP_21 のみ）"),
         MLB("VW MLB"), PQ("VW PQ"),
-        BMW("BMW E9x / E8x"), TOYOTA("Toyota 2017"), HONDA("Honda 共通"), SUBARU("Subaru Global"), HYUNDAI("Hyundai Classic");
+        BMW("BMW E9x / E8x · opendbc"), BMW_FORK("BMW E82 / E90 · BMW-E8x-E9x fork"), TOYOTA("Toyota 2017"), HONDA("Honda 共通"), SUBARU("Subaru Global"), HYUNDAI("Hyundai Classic");
         final String name;
         Profile(String label) { name=label; }
         static Profile parse(String name) {
@@ -36,21 +37,55 @@ final class Signals {
     }
 
     final Ring gyro = new Ring(), acceleration = new Ring(), gnss = new Ring(), can = new Ring(), steering = new Ring();
-    final Ring unitFlag = new Ring();
+    final Ring unitFlag = new Ring(), yawRate = new Ring();
     private Profile profile = Profile.NONE;
     volatile int frames;
     synchronized void select(Profile p) {
-        profile=p; can.clear(); steering.clear(); frames=0;
-        gyro.clear(); acceleration.clear(); gnss.clear(); unitFlag.clear();
+        profile=p;
+        disconnect();
+        gyro.clear(); acceleration.clear(); gnss.clear();
+    }
+
+    synchronized void disconnect() {
+        can.clear(); steering.clear(); unitFlag.clear(); yawRate.clear();
+        frames=0;
+    }
+
+    // An unavailable or stale IMU must never be interpreted as zero motion.
+    static boolean stable(double gyro, double acceleration, double vehicleYaw) {
+        double limit=Math.toRadians(2);
+        return Math.abs(gyro)<=limit && Math.abs(acceleration-9.81)<=2
+                && (Double.isNaN(vehicleYaw) || Math.abs(vehicleYaw)<=limit);
     }
 
     // Classic CAN bus 0. Layouts from opendbc at 66b40028. No CAN FD claim.
     synchronized void accept(int bus, int id, byte[] data, int pos, int size, long time) {
         frames++;
-        if (bus!=0 || pos<0 || size<0 || pos>data.length-size || profile==Profile.NONE) return;
+        if (bus!=0 || time<=0 || pos<0 || size<0 || pos>data.length-size || profile==Profile.NONE) return;
         long bits=0;
         if (size>8) return;
         for (int i=0; i<size; i++) bits|=(data[pos+i]&255L)<<(8*i);
+        // BMW-E8x-E9x/opendbc e5996c8. Different angle scale and speed source
+        // from commaai/opendbc. Do not mix the two encodings automatically.
+        if (profile==Profile.BMW_FORK) {
+            if (id==196 && size==7) {
+                double angle=(short)bits*.04395;
+                if (Math.abs(angle)<=600) steering.add(time,angle);
+                else steering.clear();
+            }
+            if (id==416 && size==8) {
+                double speed=((int)bits<<20>>20)*.103;
+                int direction=(int)(bits>>>12)&3;
+                if (direction==1 && speed>=0 || direction==0 && speed==0) {
+                    can.add(time,speed/3.6);
+                    yawRate.add(time,Math.toRadians(((int)(bits>>>40)<<20>>20)*.05));
+                } else {
+                    can.clear();
+                    yawRate.clear();
+                }
+            }
+            return;
+        }
         if (profile==Profile.BMW && id==196 && size==7) steering.add(time,(short)bits*.0428316886);
         if (profile==Profile.HYUNDAI && id==688 && size==5) steering.add(time,(short)bits*.1);
         if (profile==Profile.PQ && id==208 && size==6) {
@@ -61,19 +96,26 @@ final class Signals {
         if (profile==Profile.PQ && id==416) {
             double speed=((bits>>>17)&32767)*.01;
             if (speed<300) can.add(time,speed/3.6);
+            else can.clear();
             return;
         }
-        if (profile==Profile.MLB && id==259 && ((bits>>>12)&15)!=0) return;
-        if ((profile==Profile.MQB || profile==Profile.EVO || profile==Profile.MEB) && id==1603)
+        if (profile==Profile.MLB && id==259 && ((bits>>>12)&15)!=0) { can.clear(); return; }
+        boolean meb=profile==Profile.MEB || profile==Profile.MEB24;
+        if ((profile==Profile.MQB || profile==Profile.EVO || meb) && id==1603)
             unitFlag.add(time,(bits>>>5)&1);
-        if (profile==Profile.MQB || profile==Profile.EVO || profile==Profile.MEB || profile==Profile.MLB) {
-            if (id==134 && ((bits>>15)&1)==0) {
-                double angle=((bits>>16)&8191)*(profile==Profile.MEB ? .0843 : .1);
+        if (profile==Profile.MQB || profile==Profile.EVO || meb || profile==Profile.MLB) {
+            if (id==134) {
+                if (((bits>>15)&1)!=0) { steering.clear(); return; }
+                int magnitude=(int)(bits>>16)&8191;
+                if (magnitude>=8190) { steering.clear(); return; }
+                double angle=magnitude*(meb ? .0843 : .1);
                 if (angle<=800) steering.add(time, ((bits>>29)&1)==1 ? -angle : angle);
+                else steering.clear();
             }
-            if (profile==Profile.MEB && id==253 && ((bits>>>55)&1)==0) {
+            if (meb && id==253) {
                 double speed=((bits>>32)&65535)*.01;
-                if (speed<300) can.add(time,speed/3.6);
+                if (((bits>>>55)&1)==0 && speed<300) can.add(time,speed/3.6);
+                else can.clear();
                 return;
             }
         }
@@ -105,10 +147,11 @@ final class Signals {
                 case HYUNDAI -> (v&16383)*.03125;
                 default -> -1;
             };
-            if (kph<0 || kph>300) return;
+            if (kph<0 || kph>300) { can.clear(); return; }
             min=Math.min(min,kph); max=Math.max(max,kph);
             sum+=kph;
         }
         if (max-min<12) can.add(time,sum/14.4);
+        else can.clear();
     }
 }

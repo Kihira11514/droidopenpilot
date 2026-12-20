@@ -47,12 +47,34 @@ public class SignalsTest {
         assertEquals(-8.43,s.steering.at(T,100),1e-5);
         lwi[1]=(byte)128; lwi[3]=0;
         s.accept(0,134,lwi,0,8,T+1);
-        assertEquals(-8.43,s.steering.at(T+1,100),1e-5);
+        assertTrue(Double.isNaN(s.steering.at(T+1,100)));
         s.select(Signals.Profile.BMW);
         s.accept(0,196,new byte[]{100,0,0,0,0,0,0},0,7,T);
         assertEquals(4.28317,s.steering.at(T,100),1e-4);
         s.accept(0,206,new byte[]{64,2,64,2,64,2,64,2},0,8,T);
         assertEquals(10,s.can.at(T,250),1e-5);
+    }
+
+    @Test public void bmwForkSpeedAndSignedYawAreNotCommaSignals() {
+        Signals s=new Signals();
+        s.select(Signals.Profile.BMW_FORK);
+        s.accept(0,196,new byte[]{-100,-1,0,0,0,0,0},0,7,T);
+        assertEquals(-4.395,s.steering.at(T,0),1e-6);
+        byte[] data={-12,17,0,0,0,-50,15,0};
+        s.accept(0,416,data,0,8,T);
+        assertEquals(51.5/3.6,s.can.at(T,0),1e-7);
+        assertEquals(-2.5,Math.toDegrees(s.yawRate.at(T,0)),1e-7);
+        assertFalse(Signals.stable(0,9.81,s.yawRate.at(T,0)));
+        assertTrue(Signals.stable(0,9.81,Double.NaN));
+        assertFalse(Signals.stable(Double.NaN,9.81,0));
+        assertFalse(Signals.stable(0,Double.NaN,0));
+        data[1]=33;
+        s.accept(0,416,data,0,8,T+1);
+        assertTrue(Double.isNaN(s.can.at(T+1,250)));
+        assertTrue(Double.isNaN(s.yawRate.at(T+1,100)));
+        s.disconnect();
+        assertTrue(Double.isNaN(s.steering.at(T+1,250)));
+        assertEquals(0,s.frames);
     }
 
     @Test public void vwWheelAndClusterSignals() {

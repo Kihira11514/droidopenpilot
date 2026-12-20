@@ -24,7 +24,7 @@ final class Supercombo implements AutoCloseable {
     private final ByteBuffer images;
     private final FloatBuffer values = buffer(2580 * 4).asFloatBuffer();
     private final OrtSession session;
-    private final IchiroModel ichiro;
+    private final LegacyModel legacy;
     private static final String[] STATES = {"state_img_q", "state_desire_q", "state_feat_q"};
 
     Supercombo(AssetManager assets) throws IOException, OrtException {
@@ -34,9 +34,13 @@ final class Supercombo implements AutoCloseable {
     private final FloatBuffer feature;
 
     Supercombo(AssetManager assets, boolean split, Network net) throws IOException, OrtException {
+        this(assets,net,split,split);
+    }
+
+    private Supercombo(AssetManager assets, Network net, boolean split, boolean gpu) throws IOException, OrtException {
         feature = buffer(net.channels() * 4).asFloatBuffer();
-        ichiro = net == Network.ICHIRO ? new IchiroModel(assets) : null;
-        if (ichiro != null) {
+        legacy = net.singleLens() ? new LegacyModel(assets,net) : null;
+        if (legacy != null) {
             images=null;
             session=null;
             encoder=null;
@@ -47,12 +51,14 @@ final class Supercombo implements AutoCloseable {
              FileInputStream file = new FileInputStream(fd.getFileDescriptor());
              OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
             ByteBuffer network = file.getChannel().map(FileChannel.MapMode.READ_ONLY, fd.getStartOffset(), fd.getLength());
-            // Single-threaded head on bramble leaves the other big core for Camera2 and the GPU driver.
+            // The planner runs after the GPU encoder. Keep its worker on a performance CPU.
             int threads = switch (Build.DEVICE) {
-                case "bramble" -> split ? 1 : 4;
+                case "bramble" -> split ? 2 : 4;
                 case "bluejay", "Tetris", "M07" -> 2;
                 default -> 3;
             };
+            if (split && ("bramble".equals(Build.DEVICE) || "bluejay".equals(Build.DEVICE)))
+                options.addConfigEntry("session.intra_op_thread_affinities","7,8");
             options.setIntraOpNumThreads(threads);
             options.setInterOpNumThreads(1);
             options.addConfigEntry("session.intra_op.allow_spinning", "0");
@@ -60,7 +66,7 @@ final class Supercombo implements AutoCloseable {
             session = env.createSession(network, options);
         }
         try {
-            encoder = split ? new ImageEncoder(assets, net) : null;
+            encoder = split ? new ImageEncoder(assets, net, gpu) : null;
             if (split) inputs.put("view_3", OnnxTensor.createTensor(env, feature, new long[]{1,1,net.channels()}));
             else inputs.put("new_img", OnnxTensor.createTensor(env, images, new long[]{2,6,128,256}, OnnxJavaType.UINT8));
             inputs.put("desire", OnnxTensor.createTensor(env, new float[8]));
@@ -90,20 +96,26 @@ final class Supercombo implements AutoCloseable {
     }
 
     float[] predict(byte[] frame) throws OrtException {
-        if (ichiro != null) return ichiro.predict(frame);
-        if (encoder != null) encoder.encode(frame, feature);
-        else { images.rewind(); images.put(frame).rewind(); }
-        return predictHead(null);
+        return predict(frame,new float[values.capacity()]);
     }
 
-    float[] predictHead(FloatBuffer encoded) throws OrtException {
+    float[] predict(byte[] frame,float[] output) throws OrtException {
+        if (frame.length!=2*Projection.FRAME || output.length!=values.capacity())
+            throw new IllegalArgumentException("Inference buffer length");
+        if (legacy != null) return legacy.predict(frame,output);
+        if (encoder != null) encoder.encode(frame, feature);
+        else { images.rewind(); images.put(frame).rewind(); }
+        return predictHead(null,output);
+    }
+
+    float[] predictHead(FloatBuffer encoded,float[] data) throws OrtException {
+        if (data.length!=values.capacity()) throw new IllegalArgumentException("Inference output size");
         if (encoded != null) {
             feature.rewind();
             feature.put(encoded).rewind();
         }
         try (OrtSession.Result result = session.run(inputs, outputs)) {
             if (result.size() != (encoder == null ? 4 : 3)) throw new IllegalStateException("Model output mismatch");
-            float[] data = new float[values.capacity()];
             values.rewind();
             values.get(data).rewind();
             for (float value : data) {
@@ -123,7 +135,7 @@ final class Supercombo implements AutoCloseable {
     }
 
     static Supercombo open(AssetManager assets, Network net) throws IOException, OrtException {
-        if (net != Network.ICHIRO && !Build.DEVICE.equals("M07")) {
+        if (!net.singleLens() && !Build.DEVICE.equals("M07")) {
             Supercombo candidate = null;
             try {
                 candidate = new Supercombo(assets, true, net);
@@ -138,7 +150,24 @@ final class Supercombo implements AutoCloseable {
                 android.util.Log.w("Droidpilot", "Falling back to CPU", e);
             }
         }
-        return new Supercombo(assets, false, net);
+        return cpu(assets,net);
+    }
+
+    boolean accelerated() { return encoder!=null && encoder.accelerated(); }
+
+    // Keep the full reference CPU graph for the official network. Other dual-input
+    // models reuse their packaged LiteRT encoder on CPU if the GPU is unavailable.
+    static Supercombo cpu(AssetManager assets, Network net) throws IOException, OrtException {
+        boolean split=!net.prefix.isEmpty() && !net.singleLens();
+        Supercombo fallback=new Supercombo(assets,net,split,false);
+        if (split) {
+            try { fallback.checkAndReset(net); }
+            catch (OrtException | RuntimeException | LinkageError | OutOfMemoryError e) {
+                fallback.close();
+                throw e;
+            }
+        }
+        return fallback;
     }
 
     private void checkAndReset(Network net) throws OrtException {
@@ -172,7 +201,7 @@ final class Supercombo implements AutoCloseable {
         inputs.clear();
         outputs.clear();
         release(encoder);
-        release(ichiro);
+        release(legacy);
         release(session);
     }
 }

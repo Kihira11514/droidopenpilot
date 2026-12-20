@@ -19,7 +19,22 @@ NAME = 'driving_supercombo.onnx'
 SHA = '586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c'
 FROG = 'https://raw.githubusercontent.com/FrogAi/FrogPilot-Resources/42d31374196bc78d0410afafb76f463dc6aef3a8/uncompiled/'
 DRAGON = 'https://raw.githubusercontent.com/dragonpilot/dragonpilot/94ad85cfda64773a960d048dc11cac02d4aa86a5/selfdrive/modeld/models/'
+STAR = 'https://media.githubusercontent.com/media/StarPilotHQ/StarPilot/c0a249d3c63159e73c719a41bed1d1e803667961/selfdrive/modeld/models/'
+# Same graphs as SHA. The first two point at the identical LFS object. The last
+# two are the 1.0 serialization with identical GraphProto including all weights.
+SHARED = {
+  'sunnypilot@5e47de5df2bbd8496a3307b6b43061a626716208': SHA,
+  'zoompilot@2169d9bd223b4c89693e80eeb4ba8818230d658b': SHA,
+  'ErichMoraga@4783f0fd5e21a78d9373775fff3bb644b42b9d8b': '962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548',
+  'FrogPilot-Resources/crumbly-cheddar@42d31374196bc78d0410afafb76f463dc6aef3a8': '962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548',
+}
 SOURCES = {
+  'star-vision': ('star-vision', 'befac016a247b7ad5dc5b55d339d127774ed7bd2b848f1583f72aa4caee37781', STAR + 'driving_vision.onnx'),
+  'star-policy': ('star-policy', 'ebb38a934d6472c061cc6010f46d9720ca132d631a47e585a893bdd41ade2419', STAR + 'driving_policy.onnx'),
+  'arne': ('arne', 'f3c6f00e1e847a285fc0b834f610f4064d682d3e9f0878ba11fccb4e43692b4c',
+           'https://media.githubusercontent.com/media/arne182/ArnePilot/06c67819af44ba8268eafb0113518f56e2f6d445/models/supercombo.onnx'),
+  'sato': ('sato', '69c1f8f71fd815c9d30361b99b1dfd39df5460176c628c038d3f7d91e4801704',
+           'https://raw.githubusercontent.com/AlexandreSato/openpilot-mine/4a53d6dafeba406883ecb69cbe41a9a18a05fd2e/models/supercombo.onnx'),
   'dragon-vision': ('dragon-vision', 'ee29ee5bce84d1ce23e9ff381280de9b4e4d96d2934cd751740354884e112c66', DRAGON + 'driving_vision.onnx'),
   'dragon-policy': ('dragon-policy', '78477124cbf3ffe30fa951ebada8410b43c4242c6054584d656f1d329b067e15', DRAGON + 'driving_policy.onnx'),
   'ichiro': ('ichiro', '2365bae967cce21ce68707c30bf2981bb7081ee5c3e6a3dff793e660f23ff622',
@@ -51,6 +66,11 @@ def promote(model):
       tensor.name += '_fp16'
       casts.append(onnx.helper.make_node('Cast', [tensor.name], [name], to=T.FLOAT))
   for node in graph.node:
+    if node.op_type == 'Constant':
+      for attr in node.attribute:
+        if attr.name == 'value' and attr.t.data_type == T.FLOAT16:
+          data = onnx.numpy_helper.to_array(attr.t).astype('float32')
+          attr.t.CopyFrom(onnx.numpy_helper.from_array(data, name=attr.t.name))
     if node.op_type == 'Cast':
       for attr in node.attribute:
         if attr.name == 'to' and attr.i == T.FLOAT16:
@@ -76,11 +96,11 @@ def main():
       if not verified(tmp, digest):
         raise SystemExit(f'{slug} SHA-256 mismatch')
       tmp.replace(source)
-    if folder.startswith('dragon-'):
+    if folder.startswith(('dragon-', 'star-')):
       continue
     target = HERE / 'build/model' / folder
     target.mkdir(exist_ok=True, parents=True)
-    if folder == 'ichiro':
+    if folder in ('ichiro', 'sato', 'arne'):
       onnx.checker.check_model(str(source))
       with source.open('rb') as src, (target / NAME).open('wb') as dst:
         copyfileobj(src, dst)
@@ -91,11 +111,12 @@ def main():
     split(onnx.load(source), model, target, shared)
 
   import dragon
-  target = HERE / 'build/model/dragon'
-  target.mkdir(exist_ok=True, parents=True)
-  dragon.build(onnx.load(HERE / 'build/upstream/dragon-vision.onnx'),
-               onnx.load(HERE / 'build/upstream/dragon-policy.onnx'),
-               onnx.load(HERE / 'build/upstream/driving_supercombo.onnx'), target, promote)
+  for flavor in ('dragon', 'star'):
+    target = HERE / 'build/model' / flavor
+    target.mkdir(exist_ok=True, parents=True)
+    dragon.build(onnx.load(HERE / f'build/upstream/{flavor}-vision.onnx'),
+                 onnx.load(HERE / f'build/upstream/{flavor}-policy.onnx'),
+                 onnx.load(HERE / 'build/upstream/driving_supercombo.onnx'), target, promote, star=flavor=='star')
 
 
 if __name__ == '__main__':

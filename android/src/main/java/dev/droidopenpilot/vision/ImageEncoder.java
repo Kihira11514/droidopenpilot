@@ -20,19 +20,21 @@ final class ImageEncoder implements AutoCloseable {
     private final Interpreter interpreter;
     private final GpuDelegate delegate;
 
-    ImageEncoder(AssetManager assets, Network net) throws IOException {
+    boolean accelerated() { return delegate!=null; }
+
+    ImageEncoder(AssetManager assets, Network net, boolean gpu) throws IOException {
         try (AssetFileDescriptor fd = assets.openFd((net == Network.SMOKED ? "" : net.prefix) + "encoder.tflite");
              FileInputStream file = new FileInputStream(fd.getFileDescriptor())) {
             var network = file.getChannel().map(FileChannel.MapMode.READ_ONLY, fd.getStartOffset(), fd.getLength());
             Interpreter.Options options = new Interpreter.Options().setNumThreads(3);
-            delegate = new GpuDelegate(new GpuDelegate.Options()
+            delegate = gpu ? new GpuDelegate(new GpuDelegate.Options()
                     .setPrecisionLossAllowed(true)
-                    .setInferencePreference(GpuDelegate.Options.INFERENCE_PREFERENCE_SUSTAINED_SPEED));
+                    .setInferencePreference(GpuDelegate.Options.INFERENCE_PREFERENCE_SUSTAINED_SPEED)) : null;
             try {
-                options.addDelegate(delegate);
+                if (delegate!=null) options.addDelegate(delegate);
                 interpreter = new Interpreter(network, options);
             } catch (RuntimeException | LinkageError | OutOfMemoryError e) {
-                delegate.close();
+                if (delegate!=null) delegate.close();
                 throw e;
             }
         }
@@ -57,6 +59,6 @@ final class ImageEncoder implements AutoCloseable {
 
     @Override public void close() {
         try { interpreter.close(); }
-        finally { delegate.close(); }
+        finally { if (delegate!=null) delegate.close(); }
     }
 }

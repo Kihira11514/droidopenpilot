@@ -19,17 +19,21 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
     private static final int WHITE = 0xfff1f7f8, MINT = 0xff71f0ca, MUTED = 0xffadbbc3;
     private static final int FILL = -1;
     private RoadView primary, secondary;
+    final DisplayMeter display=new DisplayMeter();
+    private TextView displayRate;
+    private long nextReadout;
     private TextView state, message, model, camera, timing, skew, cameraTitle, skewTitle, scores;
     private PandaUsb panda;
     private DiagnosticScreen external;
     private TextView legend;
     VisionSettings settings;
     private boolean showSimulation;
-    String optics() { return video!=null ? "動画  •  推定画角" : engine!=null ? engine.packer.details : "停止中"; }
+    boolean replaying() { return video!=null; }
+    String optics() { return engine!=null ? engine.packer.details : "停止中"; }
     int received() { return signals.frames; }
     String vwStatus() {
         double unit=signals.unitFlag.at(android.os.SystemClock.elapsedRealtimeNanos(),5000);
-        return Double.isFinite(unit) ? "  VW 単位信号 "+(int)unit : "";
+        return Double.isFinite(unit) ? "  VW 表示単位 "+(unit==0 ? "km/h" : "mph") : "";
     }
     private final Signals signals = new Signals();
     volatile VisionEngine.Stats last;
@@ -187,6 +191,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         camera = metric(side, "2眼同期");
         skew = metric(side, "撮影時刻差");
         model = metric(side, "推論");
+        displayRate = metric(side, "描画");
         timing = metric(side, "入力＋処理");
         toggle = new Button(this);
         toggle.setId(R.id.toggle);
@@ -259,7 +264,9 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
-        if (code == 2 && result == RESULT_OK && data != null && data.getData() != null) select(data.getData());
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (code == 2) select(data.getData());
+        else if (code == VisionSettings.OPEN_LOG && settings!=null) settings.openLog(data.getData());
     }
 
     void select(Uri uri) {
@@ -301,6 +308,8 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         inputStatus = "    動画・単眼";
         calibration.setText("校正待ち  /  制御なし");
         last=null;
+        display.reset();
+        nextReadout=0;
         signals.select(Signals.Profile.parse(getSharedPreferences("vision",0).getString("profile","")));
         try {
             engine = new VisionEngine(getApplicationContext(), this, video, useWide, signals);
@@ -331,6 +340,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         engine = null;
         external.update(null);
         last=null;
+        display.reset();
         primary.clear();
         secondary.clear();
     }
@@ -354,6 +364,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         cameraTitle.setText(video == null ? "カメラ" : "動画位置");
         skewTitle.setText(video == null ? "露光時刻差" : "動画長");
         model.setText("—");
+        displayRate.setText("—");
         camera.setText("—");
         timing.setText("—");
         skew.setText("—");
@@ -378,8 +389,10 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
 
     @Override public void frame(int[][] rgb, float[] output, VisionEngine.Stats stats) {
         last=stats;
-        primary.update(rgb[wideFirst ? 1 : 0], wideFirst, output, true, stats.mono, stats.height);
-        secondary.update(rgb[wideFirst ? 0 : 1], !wideFirst, output, false, stats.mono, stats.height);
+        DisplayMeter.Frame pair=new DisplayMeter.Frame(stats);
+        primary.update(rgb[wideFirst ? 1 : 0], wideFirst, output, true, pair);
+        secondary.update(rgb[wideFirst ? 0 : 1], !wideFirst, output, false, pair);
+        display.track(primary,pair);
         if (stats.frames == 1) {
             message.setText("");
             String source = video != null ? "動画・単眼" : stats.mono ? (useWide ? "広角・単眼" : "単眼ライブ") : StereoCamera.BEAM ? "背面ステレオ" : "2眼ライブ";
@@ -389,7 +402,10 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
             state.setTextColor(MINT);
             if (video == null) cameraTitle.setText(stats.mono ? "カメラ" : "2眼同期");
         }
-        if (stats.frames % 4 != 1 && stats.frames!=1 && !Build.DEVICE.equals("bramble")) return;
+        // Keep both bitmaps and overlays current. Text does not need layout at 20 Hz.
+        if (stats.completedNs<nextReadout) return;
+        nextReadout=stats.completedNs+200_000_000L;
+        displayRate.setText(display.hz()==0 ? "…" : String.format(Locale.US,"%.1f Hz",display.hz()));
         external.update(stats);
         String sim=showSimulation && stats.simulation!=null ?
                 String.format(Locale.US,"  模擬前輪 %+.2f°",stats.simulation.wheel()) : "";
@@ -401,13 +417,11 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
             skew.setText(seconds(stats.durationUs));
         } else {
             camera.setText(stats.cameraHz == 0 ? "…" : String.format(Locale.US, "%.1f Hz", stats.cameraHz));
-            skewTitle.setText(stats.physicalTime ? "露光時刻差" : "時刻差");
+            skewTitle.setText(Float.isFinite(stats.mainRowMs+stats.wideRowMs) ? "中央露光差" : stats.physicalTime ? "露光時刻差" : "時刻差");
             skew.setText(stats.mono ? "—" : String.format(Locale.US, "%.2f ms", stats.skewMs));
         }
         if (stats.thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
             calibration.setText("高温・処理速度を制限中  /  制御なし");
-        } else if (VisionEngine.reducedPreview(stats.thermal) && video == null) {
-            calibration.setText(stats.angles.label()+"  発熱・描画を制限中  /  制御なし");
         }
         model.setText(stats.modelHz == 0 ? "…" : String.format(Locale.US, "%.1f Hz", stats.modelHz));
         timing.setText(Float.isFinite(stats.inputMs) ?

@@ -28,6 +28,60 @@ public class PipelineTest {
         }
     }
 
+    @Test public void legacyOnlyUsesNarrowAndRejectsBadBuffers() {
+        var output=direct(4*PAIR).asFloatBuffer();
+        byte[] old=new byte[Projection.FRAME],current=new byte[PAIR];
+        Random r=new Random(17);
+        r.nextBytes(old); r.nextBytes(current);
+        Pixels.legacy(old,current,output);
+        for (int i=0;i<old.length;i++) {
+            assertEquals(old[i]&255,output.get(i),0f);
+            assertEquals(current[i]&255,output.get(i+old.length),0f);
+        }
+        assertThrows(IllegalArgumentException.class,()->Pixels.legacy(current,current,output));
+        assertThrows(IllegalArgumentException.class,()->Pixels.legacy(old,old,output));
+        assertThrows(IllegalArgumentException.class,()->Pixels.legacy(old,current,output.asReadOnlyBuffer()));
+        assertThrows(IllegalArgumentException.class,()->Pixels.legacy(old,current,direct(8).asFloatBuffer()));
+    }
+
+    @Test public void originalViewConvertsPaddedYuvAndRejectsTruncation() {
+        ByteBuffer y=direct(11), u=direct(8), v=direct(7);
+        y.put(0,(byte)16).put(2,(byte)235).put(8,(byte)70).put(10,(byte)72);
+        for (int i=0;i<7;i+=2) { u.put(i,(byte)128); v.put(i,(byte)128); }
+        int[] p=new int[4];
+        Pixels.recording(y,4,1,u,4,2,v,4,2,3,3,p,2,2);
+        assertArrayEquals(new int[]{0xff000000,0xffffffff,0xff3f3f3f,0xff414141},p);
+        assertThrows(IllegalArgumentException.class,()->Pixels.recording(y,4,1,u,4,2,v,4,2,3,3,p,3,2));
+        assertThrows(IllegalArgumentException.class,()->Pixels.recording(y,4,1,u,4,2,direct(6),4,2,3,3,p,2,2));
+    }
+
+    @Test public void physicalWarpMatchesJavaIncludingDistortionAndCropChanges() {
+        byte[] src=new byte[672*480+31];
+        new Random(310).nextBytes(src);
+        var direct=direct(src.length).put(src);
+        byte[] expected=new byte[PAIR], actual=new byte[PAIR];
+        for (int k=0;k<2;k++) {
+            Projection nativePath=new Projection(k==1,640,480,400);
+            Projection reference=new Projection(k==1,640,480,400);
+            for (int delta : new int[]{0,10,-10,4}) {
+                Optics c=Optics.create(640,480,20+delta,30,3900,2920,425,
+                        new float[]{2385,2389,1980,1514,1.1f},new float[]{.03f,-.008f,.002f,.003f,-.0006f},
+                        new float[]{0,0,0,1},new float[]{.003f,-.006f,.002f,.999975f},
+                        new float[3],new float[]{.0113f,.0005f,-.0005f},1.27);
+                for (var proj:List.of(nativePath,reference)) proj.remap(c,.012,-.035,.021);
+                for (int plane=0;plane<3;plane++) {
+                    int stride=plane==0 ? 1 : 2;
+                    int row=plane==2 && delta==4 ? 648 : 672;
+                    int pos=16+plane;
+                    direct.position(pos);
+                    nativePath.pack(plane,direct,row,stride,actual,k*Projection.FRAME);
+                    reference.pack(plane,ByteBuffer.wrap(src,pos,src.length-pos),row,stride,expected,k*Projection.FRAME);
+                }
+                assertArrayEquals(expected,actual);
+            }
+        }
+    }
+
     @Test public void pipeline() {
         byte[] src=new byte[1280*720+32];
         new Random(123).nextBytes(src);

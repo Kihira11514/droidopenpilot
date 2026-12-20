@@ -33,7 +33,7 @@ final class StereoCamera {
     private final ExposureClock exposures = new ExposureClock();
     interface Listener {
         // Called on camera thread. The images are valid only until the method returns.
-        void pair(Image main, Image wide, Lens[] lenses, float hz, long stamp, long skew, boolean physicalTime);
+        void pair(Image main, Image wide, Lens[] lenses, float hz, long stamp, long skew, boolean physicalTime, long mainDelay, long wideDelay);
         void error(String message);
     }
 
@@ -44,6 +44,7 @@ final class StereoCamera {
         final List<Size> sizes;
 
         final float[] k, distortion, rotation, translation;
+        private float[] currentK;
         final Integer reference;
         final boolean realtime;
         final Rect active;
@@ -53,6 +54,7 @@ final class StereoCamera {
 
         Lens(String id, float mm, SizeF sensor, Size[] sizes, CameraCharacteristics c) {
             k = c.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+            currentK = k;
             distortion = c.get(CameraCharacteristics.LENS_DISTORTION);
             rotation = c.get(CameraCharacteristics.LENS_POSE_ROTATION);
             translation = c.get(CameraCharacteristics.LENS_POSE_TRANSLATION);
@@ -60,7 +62,8 @@ final class StereoCamera {
             realtime = Integer.valueOf(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
                     .equals(c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE));
             Rect array = c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
-            active = array == null ? c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) : array;
+            if (array==null) array=c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            active = array==null ? null : new Rect(0,0,array.width(),array.height());
             crop = active;
             this.id = id;
             this.mm = mm;
@@ -74,11 +77,41 @@ final class StereoCamera {
 
         float ratio() { return mm / sensor.getWidth(); }
 
-        void capture(CaptureResult result) {
-            if (result == null) return;
-            Rect rect = result.get(CaptureResult.SCALER_CROP_REGION);
+        // Keep just the crop and correction flags for each request, not the camera result
+        // or its native buffers. The closest exposure can belong to a different request.
+        private final long[] stamps = new long[16];
+        private final Rect[] crops = new Rect[16];
+        private final boolean[] corrected = new boolean[16];
+        private final float[][] measuredK = new float[16][];
+        private final long[] centerDelays = new long[16];
+        private int slot;
+
+        void capture(long logical, CaptureResult result) {
+            stamps[slot] = logical;
+            crops[slot] = result.get(CaptureResult.SCALER_CROP_REGION);
+            Rect area=crops[slot]!=null ? crops[slot] : active;
+            centerDelays[slot]=area==null || active==null ? -1 : ExposureClock.middleDelay(
+                    result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),area.top,area.height(),active.height());
+            measuredK[slot]=result.get(CaptureResult.LENS_INTRINSIC_CALIBRATION);
             Integer mode = result.get(CaptureResult.DISTORTION_CORRECTION_MODE);
-            boolean corrected = mode != null && mode != CaptureResult.DISTORTION_CORRECTION_MODE_OFF;
+            corrected[slot] = mode != null && mode != CaptureResult.DISTORTION_CORRECTION_MODE_OFF;
+            slot = (slot+1)%stamps.length;
+        }
+
+        long delay(long stamp) {
+            for (int i=0;i<stamps.length;i++) if (stamps[i]==stamp) return centerDelays[i];
+            return -1;
+        }
+
+        void match(long stamp) {
+            int i = 0;
+            while (i < stamps.length && stamps[i] != stamp) i++;
+            if (i == stamps.length) return;
+            if (active!=null) {
+                float[] next=Optics.selectIntrinsics(k,currentK,measuredK[i],active.width(),active.height());
+                if (next!=currentK) { currentK=next; revision++; }
+            }
+            Rect rect = crops[i];
             // Small crop jitter from the HAL must not trigger full map regeneration every frame.
             if (rect != null && active != null && active.contains(rect) &&
                     (Math.abs(rect.left-crop.left)>4 || Math.abs(rect.top-crop.top)>4 ||
@@ -86,7 +119,7 @@ final class StereoCamera {
                 crop = new Rect(rect);
                 revision++;
             }
-            if (corrected != halCorrected) { halCorrected = corrected; revision++; }
+            if (corrected[i] != halCorrected) { halCorrected = corrected[i]; revision++; }
         }
 
         Optics optics(Size size, Lens main, double height) {
@@ -94,14 +127,14 @@ final class StereoCamera {
                     && reference != CameraCharacteristics.LENS_POSE_REFERENCE_UNDEFINED;
             Rect r = crop == null ? new Rect() : crop;
             Optics camera = Optics.create(size.getWidth(),size.getHeight(),r.left,r.top,r.width(),r.height(),
-                    focal(size),k,halCorrected ? null : distortion,common ? main.rotation : null,
+                    focal(size),currentK,halCorrected ? null : distortion,common ? main.rotation : null,
                     rotation,main.translation,translation,height);
             return BEAM && "0".equals(main.id) && "2".equals(id) ? camera.beamBaseline() : camera;
         }
     }
 
     private final Listener listener;
-    private final boolean preferWide, lowPower, beamPair;
+    private final boolean preferWide, lowPower, beamPair, fastCapture;
     private final CameraManager manager;
     private final HandlerThread thread = new HandlerThread("physical-cameras", android.os.Process.THREAD_PRIORITY_DISPLAY);
     private final Handler handler;
@@ -113,6 +146,8 @@ final class StereoCamera {
     private Lens[] lenses;
     private float zoom = 1f;
     private Range<Integer> frameRate, coolRate;
+    private Range<Integer> standardRate;
+    private int lateResults;
     private CaptureRequest.Builder request;
     private CameraCaptureSession.CaptureCallback resultCallback;
     private boolean hot;
@@ -155,6 +190,7 @@ final class StereoCamera {
     private volatile boolean closed;
     private boolean opening, distortionOff;
     private static final boolean BRAMBLE = android.os.Build.DEVICE.equals("bramble");
+    static final boolean PIXEL = BRAMBLE || "bluejay".equals(android.os.Build.DEVICE);
     private long lastPairMs, rateStartMs;
     private int count;
     private float hz;
@@ -162,6 +198,7 @@ final class StereoCamera {
     StereoCamera(Context context, Listener listener, boolean preferWide) {
         this.preferWide = preferWide;
         beamPair = BEAM && context.getSharedPreferences("vision",0).getBoolean("beam",true);
+        fastCapture = PIXEL && context.getSharedPreferences("vision",0).getBoolean("fastCapture",true);
         lowPower = context.getSharedPreferences("vision",0).getBoolean("light",true);
         this.listener = listener;
         manager = context.getSystemService(CameraManager.class);
@@ -228,9 +265,10 @@ final class StereoCamera {
             if (range != null) zoom = range.getLower();
             Range<Integer>[] fps = logical.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
             if (fps != null) {
-                for (Range<Integer> r : fps) if (r.getLower() == 30 && r.getUpper() == 30) frameRate = r;
+                for (Range<Integer> r : fps) if (r.getLower() == 30 && r.getUpper() == 30) standardRate = frameRate = r;
                 for (Range<Integer> r : fps) {
-                    if (BRAMBLE && lowPower && r.getLower()==24 && r.getUpper()==24) frameRate=r;
+                    if (fastCapture && standardRate!=null && r.getLower()==60 && r.getUpper()==60) frameRate=r;
+                    if (BRAMBLE && lowPower && !fastCapture && r.getLower()==24 && r.getUpper()==24) frameRate=r;
                     if (r.getLower()==15 && r.getUpper()==15) coolRate=r;
                 }
             }
@@ -287,23 +325,42 @@ final class StereoCamera {
         });
     }
 
+    private boolean retryStandard() {
+        if (closed || standardRate==null || frameRate.getUpper()<=30 || device==null) return false;
+        frameRate=standardRate;
+        Log.w(TAG,"Retrying dual rear capture at 30 fps");
+        configure(device);
+        return true;
+    }
+
+    private void configure(CameraDevice d) {
+        try {
+            List<OutputConfiguration> configs = new ArrayList<>();
+            for (int i = 0; i < lenses.length; i++) {
+                OutputConfiguration output = new OutputConfiguration(readers[i].getSurface());
+                if (lenses.length == 2) output.setPhysicalCameraId(lenses[i].id);
+                configs.add(output);
+            }
+            var setup=new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                    configs, handler::post, configured);
+            if (fastCapture && frameRate!=null) {
+                var initial=d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                initial.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,frameRate);
+                initial.set(CaptureRequest.CONTROL_ZOOM_RATIO,zoom);
+                setup.setSessionParameters(initial.build());
+            }
+            device.createCaptureSession(setup);
+        } catch (CameraAccessException | RuntimeException e) {
+            if (!retryStandard()) fail("2眼セッションを作成できません", e);
+        }
+    }
+
     private final CameraDevice.StateCallback callback = new CameraDevice.StateCallback() {
         @Override public void onOpened(CameraDevice d) {
             opening = false;
             if (closed) { d.close(); thread.quitSafely(); return; }
             device = d;
-            try {
-                List<OutputConfiguration> configs = new ArrayList<>();
-                for (int i = 0; i < lenses.length; i++) {
-                    OutputConfiguration output = new OutputConfiguration(readers[i].getSurface());
-                    if (lenses.length == 2) output.setPhysicalCameraId(lenses[i].id);
-                    configs.add(output);
-                }
-                device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                        configs, handler::post, configured));
-            } catch (CameraAccessException | RuntimeException e) {
-                fail("2眼セッションを作成できません", e);
-            }
+            configure(d);
         }
         @Override public void onDisconnected(CameraDevice d) { lost(d, "カメラが切断されました"); }
         @Override public void onError(CameraDevice d, int code) { lost(d, "Camera error " + code); }
@@ -323,8 +380,10 @@ final class StereoCamera {
             try {
                 CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                 if (distortionOff && !BEAM) b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CaptureRequest.DISTORTION_CORRECTION_MODE_OFF);
-                if (BRAMBLE) {
+                if (BRAMBLE || fastCapture) {
                     b.set(CaptureRequest.CONTROL_ENABLE_ZSL, false);
+                    if (fastCapture) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
                     b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF);
                     b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF);
                 }
@@ -342,7 +401,7 @@ final class StereoCamera {
                         for (Lens lens : lenses) {
                             CaptureResult info = lenses.length == 1 ? result : result.getPhysicalCameraResults().get(lens.id);
                             if (info == null) continue;
-                            lens.capture(info);
+                            if (logical != null) lens.capture(logical,info);
                             Long stamp = info.get(CaptureResult.SENSOR_TIMESTAMP);
                             Long exposure = info.get(CaptureResult.SENSOR_EXPOSURE_TIME);
                             if (stamp == null || exposure == null) continue;
@@ -365,12 +424,13 @@ final class StereoCamera {
                 };
                 repeat();
             } catch (CameraAccessException | RuntimeException e) {
-                fail("同時撮影を開始できません", e);
+                if (!retryStandard()) fail("同時撮影を開始できません", e);
             }
         }
         @Override public void onConfigureFailed(CameraCaptureSession s) {
             s.close();
-            fail("この機種では2眼出力が拒否されました", null);
+            // Some OS revisions advertise 60 Hz but reject a pair at this rate.
+            if (!retryStandard()) fail("この機種では2眼出力が拒否されました", null);
         }
     };
 
@@ -410,29 +470,42 @@ final class StereoCamera {
             boolean known = !mono && ta!=0 && tb!=0;
             // Wait up to one frame for the slower capture-result callback.
             if (!mono && ExposureClock.awaitMetadata(ta,tb,main.size(),wide.size())) return;
-            long skew = known ? ta-tb : a-b;
+            // Both Pixels provide physical exposure metadata. An overloaded HAL may
+            // deliver two images before their results. Never pass equal logical stamps
+            // off as simultaneous exposures, and do not backlog a third frame.
+            if (PIXEL && !mono && !known) {
+                if (ta==0) main.removeFirst().close();
+                if (tb==0) wide.removeFirst().close();
+                lateResults++;
+                continue;
+            }
+            long mainDelay=known ? lenses[0].delay(a) : -1;
+            long wideDelay=known ? lenses[1].delay(b) : -1;
+            long skew = known ? ExposureClock.skew(ta,tb,mainDelay,wideDelay) : a-b;
             if (Math.abs(skew)>maxSkew) {
                 (skew<0 ? main : wide).removeFirst().close();
                 continue;
             }
             try (Image first = main.removeFirst(); Image second = mono ? null : wide.removeFirst()) {
-                deliver(first,second,skew,mono,known);
+                lenses[0].match(a);
+                if (!mono) lenses[1].match(b);
+                deliver(first,second,skew,mono,known,mainDelay,wideDelay);
             }
         }
     }
 
-    private void deliver(Image main, Image wide, long skew, boolean mono, boolean known) {
+    private void deliver(Image main, Image wide, long skew, boolean mono, boolean known, long mainDelay, long wideDelay) {
         lastPairMs = SystemClock.elapsedRealtime();
         count++;
         if (lastPairMs - rateStartMs >= 2000) {
             hz = count * 1000f / (lastPairMs - rateStartMs);
-            Log.i(TAG, String.format(Locale.US, mono ? "mono=%.1f Hz main=%d" : "pairs=%.1f Hz main=%d wide=%d skew=%.2f ms",
-                    hz, received[0], received[1], skew / 1e6));
+            Log.i(TAG, String.format(Locale.US, mono ? "mono=%.1f Hz main=%d" : "pairs=%.1f Hz main=%d wide=%d skew=%.2f ms late=%d",
+                    hz, received[0], received[1], skew / 1e6, lateResults));
             rateStartMs = lastPairMs;
             count = 0;
         }
         long stamp = known ? exposures.get(main.getTimestamp(),0) : main.getTimestamp();
-        listener.pair(main,wide,lenses,hz,stamp,skew,known);
+        listener.pair(main,wide,lenses,hz,stamp,skew,known,mainDelay,wideDelay);
     }
 
     private void fail(String message, Exception e) {

@@ -29,7 +29,9 @@ public class ReplayUiTest {
         assertTrue(name.matches("[A-Za-z0-9_-]+"));
         try (ActivityScenario<VisionActivity> scene = ActivityScenario.launch(VisionActivity.class)) {
             scene.onActivity(a -> a.select(Uri.fromFile(new File(a.getCacheDir(), name + ".mp4"))));
-            await(scene, "全景側・単眼");
+            boolean original=InstrumentationRegistry.getInstrumentation().getTargetContext()
+                    .getSharedPreferences("vision",0).getBoolean("sourcePreview",true);
+            await(scene, original ? "元映像・単眼" : "全景側・単眼");
             scene.onActivity(a -> {
                 Button toggle = a.findViewById(R.id.toggle);
                 toggle.performClick();

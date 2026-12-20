@@ -2,6 +2,10 @@ package dev.droidopenpilot.vision;
 
 import android.app.AlertDialog;
 import android.os.SystemClock;
+import android.net.Uri;
+import android.widget.TextView;
+import java.io.File;
+import java.nio.file.Files;
 import android.widget.EditText;
 import android.widget.Spinner;
 import androidx.test.core.app.ActivityScenario;
@@ -22,6 +26,39 @@ public class SettingsTest {
         fail("no output for "+network.title);
     }
 
+    @Test public void recordingStaysOfflineInSettings() throws Exception {
+        var ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var prefs=ctx.getSharedPreferences("vision",0);
+        String format=prefs.getString("profile",null);
+        File fixture=File.createTempFile("candump-", ".log",ctx.getCacheDir());
+        String sample="(1.000000) can0 0FC##1"+"0000000000000000C012C012C012C012"+String.join("",java.util.Collections.nCopies(48,"00"))+"\n";
+        Files.write(fixture.toPath(),sample.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        try (ActivityScenario<VisionActivity> scene=ActivityScenario.launch(VisionActivity.class)) {
+            waitFor(scene,Network.selected(prefs.getString("network","")));
+            scene.onActivity(a -> a.findViewById(R.id.settings).performClick());
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            scene.onActivity(a -> {
+                Spinner spin=a.settings.dialog.findViewById(R.id.profile);
+                spin.setSelection(Signals.Profile.MEB24.ordinal());
+                a.settings.openLog(Uri.fromFile(fixture));
+            });
+            boolean[] ready={false};
+            long limit=SystemClock.elapsedRealtime()+5000;
+            do {
+                scene.onActivity(a -> {
+                    TextView result=a.settings.dialog.findViewById(R.id.can_summary);
+                    ready[0]=result.getText().toString().contains("36.0 〜 36.0 km/h");
+                    assertEquals(0,a.received());
+                });
+                if (ready[0]) break;
+                SystemClock.sleep(50);
+            } while (SystemClock.elapsedRealtime()<limit);
+            assertTrue(ready[0]);
+            scene.onActivity(a -> a.settings.dialog.cancel());
+            assertEquals(format,prefs.getString("profile",null));
+        } finally { Files.deleteIfExists(fixture.toPath()); }
+    }
+
     @Test public void switchingReloadsAndCancelDiscardsChanges() {
         var prefs=InstrumentationRegistry.getInstrumentation().getTargetContext().getSharedPreferences("vision",0);
         String original=prefs.getString("network",null);
@@ -34,6 +71,17 @@ public class SettingsTest {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             scene.onActivity(a -> {
                 var d=a.settings.dialog;
+                a.settings.selectVehicle("Volkswagen ID.4 2024-25\nACC\nsunny, openpilot");
+                Spinner format=d.findViewById(R.id.profile);
+                assertEquals(0,format.getSelectedItemPosition());
+                assertTrue(d.findViewById(R.id.spec_suggestion).performClick());
+                assertEquals(Signals.Profile.MEB24.ordinal(),format.getSelectedItemPosition());
+                assertEquals("2.77",((EditText)d.findViewById(R.id.wheelbase)).getText().toString());
+                a.settings.selectVehicle("BMW E90 2005-11\nCruise\nBMW-E8x-E9x");
+                assertEquals(0,format.getSelectedItemPosition());
+                assertTrue(d.findViewById(R.id.spec_suggestion).performClick());
+                assertEquals(Signals.Profile.BMW_FORK.ordinal(),format.getSelectedItemPosition());
+                assertEquals("2.76",((EditText)d.findViewById(R.id.wheelbase)).getText().toString());
                 EditText h=d.findViewById(R.id.mount_height);
                 h.setText("10");
                 d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
@@ -43,7 +91,7 @@ public class SettingsTest {
                 d.cancel();
             });
             Network other=selected==Network.CHEDDAR ? Network.RELEASE : Network.CHEDDAR;
-            for (Network network:new Network[]{other,selected}) {
+            for (Network network:new Network[]{other,Network.STAR,Network.ARNE,Network.SATO,Network.SUNNY,selected}) {
                 scene.onActivity(a -> {
                     a.findViewById(R.id.settings).performClick();
                 });

@@ -15,6 +15,9 @@ SOURCES = {
   'StarPilot': ('StarPilotHQ/StarPilot', 'ca8a590ed6604506f637db6b032aae300d2e7d1f'),
   'ZoomPilot': ('zoompilot/zoompilot', '2169d9bd223b4c89693e80eeb4ba8818230d658b'),
   'ErichMoraga': ('ErichMoraga/openpilot', '4783f0fd5e21a78d9373775fff3bb644b42b9d8b'),
+  'BMW-E8x-E9x': ('BMW-E8x-E9x/openpilot', '51113899d1fbe5803b2836552c55dd318a220b1c'),
+  'opendbc': ('commaai/opendbc', '66b4002800e30b0ca28f91f73e7dd872da147c76'),
+  'AlexandreSato': ('AlexandreSato/openpilot-mine', '4a53d6dafeba406883ecb69cbe41a9a18a05fd2e'),
   'ArnePilot': ('arne182/ArnePilot', '82c71c6f5af1ba504b748940f22cc0ac98692662'),
 }
 
@@ -50,6 +53,85 @@ def vehicles(text):
     yield (cells[0] + ' ' + cells[1], cells[2])
 
 
+def specs(node, known):
+  # Read literals and simple platform inheritance. Never evaluate downloaded Python.
+  if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.attr == 'specs':
+    return known.get(node.value.id)
+  if not isinstance(node, ast.Call):
+    return None
+  for item in node.keywords:
+    if item.arg == 'wheelbase':
+      if isinstance(item.value, ast.Constant) and isinstance(item.value.value, (float,int)) and 1.5 <= item.value.value <= 5:
+        return item.value.value
+      return None
+  if isinstance(node.func, ast.Attribute) and node.func.attr == 'override':
+    return specs(node.func.value, known)
+  return None
+
+
+def platforms(make):
+  text = source('BMW-E8x-E9x', 'selfdrive/car/bmw/values.py') if make == 'bmw' else source('opendbc', f'opendbc/car/{make}/values.py')
+  known = {}
+  for cls in ast.parse(text).body:
+    if not isinstance(cls, ast.ClassDef) or cls.name != 'CAR':
+      continue
+    for field in cls.body:
+      if not isinstance(field, ast.Assign) or not isinstance(field.value, ast.Call) or len(field.value.args)<2:
+        continue
+      identifier = field.targets[0].id
+      cfg = field.value
+      docs, dimensions = cfg.args[:2]
+      wheelbase = known[identifier] = specs(dimensions, known)
+      if not isinstance(docs, (ast.List,ast.Tuple)) or not isinstance(cfg.func, ast.Name):
+        continue
+      # A suggestion is shown only for known signal layouts. A name alone cannot
+      # enable CAN, and we never map CAN FD variants to the classic signal parser.
+      profile = {
+        'VolkswagenMLBPlatformConfig':'MLB', 'VolkswagenMQBPlatformConfig':'MQB',
+        'VolkswagenMEBPlatformConfig':'MEB', 'VolkswagenPQPlatformConfig':'PQ',
+        'BmwPlatformConfig':'BMW_FORK', 'HyundaiPlatformConfig':'HYUNDAI',
+        'HondaNidecPlatformConfig':'HONDA', 'HondaBoschPlatformConfig':'HONDA',
+        'ToyotaTSS2PlatformConfig':'TOYOTA', 'SubaruPlatformConfig':'SUBARU',
+      }.get(cfg.func.id, 'NONE')
+      if identifier == 'VOLKSWAGEN_ID4_MK2':
+        profile='MEB24'
+      for doc in docs.elts:
+        if isinstance(doc, ast.Call) and doc.args and isinstance(doc.args[0], ast.Constant) and isinstance(doc.args[0].value,str):
+          name = doc.args[0].value
+          yield name, identifier, wheelbase, profile
+          if make == 'ford':
+            for flag, label in [('hybrid','Hybrid'), ('plug_in_hybrid','Plug-in Hybrid')]:
+              if any(k.arg==flag and isinstance(k.value,ast.Constant) and k.value.value is True for k in doc.keywords):
+                model, years = name.rsplit(' ', 1)
+                yield f'{model} {label} {years}', identifier, wheelbase, profile
+
+
+def write_platforms(rows):
+  eligible = {name for (name,_),tags in rows.items() if tags & {'openpilot', 'BMW-E8x-E9x'}}
+  # The pinned opendbc revision extends these three year ranges beyond
+  # openpilot v1.0.1. Restrict the suggestions to the published v1.0.1 subset.
+  subsets = {'Honda Ridgeline 2017-26':'Honda Ridgeline 2017-25',
+             'Honda Civic Hatchback 2022-26':'Honda Civic Hatchback 2022-24',
+             'Honda CR-V Hybrid 2023-27':'Honda CR-V Hybrid 2023-26'}
+  found = {}
+  for make in 'bmw body byd chrysler ford gm honda hyundai mazda mg nissan psa rivian subaru tesla toyota volkswagen'.split():
+    for name, identifier, base, profile in platforms(make):
+      name = subsets.get(name,name)
+      if name in eligible:
+        found.setdefault(name,set()).add((identifier,base,profile))
+  if set(found) != eligible or any(len(v) != 1 for v in found.values()):
+    raise ValueError(f'Check platform coverage or ambiguous records: {eligible-set(found)}')
+  count=0
+  with (HERE / 'src/main/assets/platforms.tsv').open('w') as f:
+    for name, choices in sorted(found.items()):
+      if len(choices)!=1:
+        continue
+      ident, base, profile=next(iter(choices))
+      print(name,ident,base or '',profile,sep='\t',file=f)
+      count+=1
+  print(count,'unique platform matches')
+
+
 def main():
   rows = {}
   def add(key, tag):
@@ -60,8 +142,17 @@ def main():
   if len(rows) != 335:
     raise ValueError(f'Review upstream vehicle list ({len(rows)})')
   for tag in SOURCES:
-    if tag == 'ArnePilot':
-      for brand in 'honda toyota volkswagen gm subaru hyundai mazda ford nissan chrysler'.split():
+    if tag == 'opendbc':
+      continue
+    if tag == 'BMW-E8x-E9x':
+      for row in vehicles(source(tag, 'docs/CARS.md')):
+        if row[0].startswith('BMW '):
+          add(row,tag)
+    elif tag in ('ArnePilot', 'AlexandreSato'):
+      brands = 'honda toyota volkswagen gm subaru hyundai mazda ford nissan chrysler'.split()
+      if tag == 'AlexandreSato':
+        brands.append('tesla')
+      for brand in brands:
         module = ast.parse(source(tag, f'selfdrive/car/{brand}/values.py'))
         for cls in module.body:
           if isinstance(cls, ast.ClassDef) and cls.name == 'CAR':
@@ -79,6 +170,7 @@ def main():
     for (car, package), tags in sorted(rows.items(), key=lambda item: item[0][0].casefold()):
       print(car, package, ', '.join(sorted(tags)), sep='\t', file=f)
   print(len(rows), 'distinct model/package records')
+  write_platforms(rows)
 
 
 if __name__ == '__main__':

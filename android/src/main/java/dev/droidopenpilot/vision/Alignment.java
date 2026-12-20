@@ -113,6 +113,9 @@ final class Alignment {
         for (int i = 887; i < 917; i++) if (!Float.isFinite(o[i])) return;
         if (valid >= NEEDED && (Math.atan2(Math.exp(o[894]), f) >= Math.toRadians(.25)
                 || o[913] >= -3.5)) return;
+        // calibrationd publishes the triggering spread during the transition. Its next
+        // accepted observation recomputes the spread over the now-empty valid window.
+        if (status==Status.RECALIBRATING && valid==0) pitchSpread=yawSpread=0;
         double[] sample = compose(smoothPose(), -Math.atan2(o[889], f), Math.atan2(o[888], f));
         sample[1] = Math.max(PITCH_MIN - .005, Math.min(PITCH_MAX + .005, sample[1]));
         sample[2] = Math.max(-YAW - .005, Math.min(YAW + .005, sample[2]));
@@ -164,7 +167,6 @@ final class Alignment {
             double[] last = history[(block + WANTED - 1) % WANTED];
             pose = new double[]{last[0],last[1],last[2],0,0,0,1.22};
             block = valid = 0;
-            pitchSpread = yawSpread = 0;
             status = Status.RECALIBRATING;
         }
     }

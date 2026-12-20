@@ -15,6 +15,20 @@ import java.util.function.BooleanSupplier;
 final class VideoFrames {
     interface Consumer { void accept(Image image, long timeUs, long durationUs) throws Exception; }
 
+    static VideoOptics probe(Context context, Uri uri, BooleanSupplier running, VideoOptics.Lens preset) throws Exception {
+        if (!preset.estimateCenter()) return new VideoOptics(preset);
+        var probe=new VideoOptics.Probe();
+        read(context,uri,() -> running.getAsBoolean() && !probe.done(),(image,time,duration) -> {
+            var crop=image.getCropRect();
+            var plane=image.getPlanes()[0];
+            var data=plane.getBuffer().duplicate();
+            int row=plane.getRowStride(), step=plane.getPixelStride();
+            data.position(data.position()+crop.top*row+crop.left*step);
+            probe.add(data,crop.width(),crop.height(),row,step);
+        });
+        return probe.result(preset);
+    }
+
     static void read(Context context, Uri uri, BooleanSupplier running, Consumer consumer) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec decoder = null;

@@ -58,7 +58,28 @@ class Encoder:
     return self.builder.Output()
 
 
-def convert(model, *, dragon=False):
+def star_layers(graph):
+  # The pinned StarPilot export expands tanh-GELU into 13 ONNX operators.
+  # Fold these for the mobile GPU only. The CPU reference retains the original nodes.
+  result = []
+  i = 5
+  while i < 341:
+    node = graph.node[i]
+    if node.op_type == 'Mul' and node.input[0] == node.input[1]:
+      part = graph.node[i:i+13]
+      assert [n.op_type for n in part] == 'Mul Mul Constant Mul Add Constant Mul Tanh Constant Add Mul Constant Mul'.split()
+      np.testing.assert_allclose([float(numpy_helper.to_array(n.attribute[0].t).item()) for n in part if n.op_type == 'Constant'],
+                                 [.044715, .79788456, 1., .5], rtol=.001)
+      result.append(onnx.helper.make_node('Gelu', [node.input[0]], list(part[-1].output)))
+      i += 13
+    else:
+      result.append(node)
+      i += 1
+  assert len(result) == 108 and result[-1].op_type == 'GlobalAveragePool'
+  return result
+
+
+def convert(model, *, dragon=False, star=False):
   graph = onnx.shape_inference.infer_shapes(model, data_prop=True).graph
   dims = {v.name: [d.dim_value for d in v.type.tensor_type.shape.dim] for v in graph.value_info}
   weights = {v.name: numpy_helper.to_array(v).astype(np.float32) for v in graph.initializer}
@@ -68,8 +89,9 @@ def convert(model, *, dragon=False):
     n, c, h, w = dims[name]
     return [n, h, w, c]
 
-  ids = {'div': encoder.tensor('input', nhwc('div'))}
-  convolutions = graph.node[5:113] if dragon else graph.node[26:135]
+  convolutions = star_layers(graph) if star else graph.node[5:113] if dragon else graph.node[26:135]
+  source = convolutions[0].input[0]
+  ids = {source: encoder.tensor('input', nhwc(source))}
   for index, node in enumerate(convolutions, 26):
     src, *rest = node.input
     dst = node.output[0]
@@ -92,7 +114,7 @@ def convert(model, *, dragon=False):
         weight = weight[..., order_c]
       if index == 129:
         weight, bias = weight[order_c], bias[order_c]
-      kw = dict(Padding=t.Padding.SAME, StrideW=stride, StrideH=stride)
+      kw = {'Padding': t.Padding.SAME, 'StrideW': stride, 'StrideH': stride}
       if stride == 2:
         # ONNX pads both sides equally. SAME would offset every stride-two output by one pixel.
         p = attrs['pads'][0]
@@ -111,15 +133,16 @@ def convert(model, *, dragon=False):
       b = ids[key] if key in ids else encoder.tensor(key, [1, 1, 1, shape[-1]], weights[key])
       ids[dst] = op(node.op_type.upper(), [a, b], dst, shape, node.op_type+'Options')
     elif node.op_type == 'Gelu':
-      ids[dst] = op('GELU', [a], dst, shape, 'GeluOptions', Approximate=False)
-    elif node.op_type == 'ReduceMean':
+      ids[dst] = op('GELU', [a], dst, shape, 'GeluOptions', Approximate=star)
+    elif node.op_type in ('ReduceMean', 'GlobalAveragePool'):
       _, h, w, _ = nhwc(src)
       ids[dst] = op('AVERAGE_POOL_2D', [a], dst, shape, 'Pool2DOptions',
                     FilterHeight=h, FilterWidth=w, Padding=t.Padding.VALID, StrideH=1, StrideW=1)
     else:
       ids[dst] = op({'Relu':'RELU', 'Sigmoid':'LOGISTIC'}[node.op_type], [a], dst, shape)
-  assert nhwc('mean_1') == [1, 1, 1, 1024 if dragon else 512]
-  return encoder.finish(ids['mean_1'])
+  pooled = convolutions[-1].output[0]
+  assert nhwc(pooled) == [1, 1, 1, 1024 if dragon or star else 512]
+  return encoder.finish(ids[pooled])
 
 
 def split(model, promoted, folder, shared_encoder=None):

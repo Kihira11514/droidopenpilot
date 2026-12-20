@@ -7,7 +7,17 @@
     <item type="id" name="panda" />
     <item type="id" name="settings" />
     <item type="id" name="networks" />
+    <item type="id" name="video_lens" />
     <item type="id" name="mount_height" />
     <item type="id" name="reset_mount" />
     <item type="id" name="profile" />
+    <item type="id" name="vehicle" />
+    <item type="id" name="spec_suggestion" />
+    <item type="id" name="wheelbase" />
+    <item type="id" name="vehicle_search" />
+    <item type="id" name="vehicle_list" />
+    <item type="id" name="can_recording" />
+    <item type="id" name="can_summary" />
+    <item type="id" name="host_status" />
+    <item type="id" name="simulation" />
 </resources>

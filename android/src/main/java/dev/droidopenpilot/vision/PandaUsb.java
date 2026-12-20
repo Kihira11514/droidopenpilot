@@ -155,8 +155,7 @@ final class PandaUsb {
             activity.runOnUiThread(() -> {
                 reading = false;
                 streaming = false;
-                signals.can.clear();
-                signals.steering.clear();
+                signals.disconnect();
                 if (closed) return;
                 button.setText("Panda");
                 if (!background) show(text);

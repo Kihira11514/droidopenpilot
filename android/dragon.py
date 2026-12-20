@@ -1,13 +1,21 @@
-"""Adapt the two pinned dragonpilot ONNX networks to the Android state and display layout."""
+"""Adapt the pinned dragonpilot and StarPilot vision/policy pairs to the Android state and display layout."""
 import numpy as np
 import onnx
 from onnx import helper as h, numpy_helper as nh, TensorProto as T
 from encoder import convert
 
 
-def build(vision, policy, template, target, promote):
+def build(vision, policy, template, target, promote, *, star=False):
   # Vision gets two times per lens. Last depthwise layer emits even then odd channels on GPU.
-  (target / 'encoder.tflite').write_bytes(convert(vision, dragon=True))
+  (target / 'encoder.tflite').write_bytes(convert(vision, dragon=True, star=star))
+  pooled = 'v.view'
+  if star:
+    # These networks declare identical output_slices, tensor shapes and queue
+    # lengths to the dragonpilot pair, but use opset 17 and a named Flatten.
+    assert vision.graph.node[341].op_type == 'Flatten'
+    pooled = 'v.' + vision.graph.node[341].output[0]
+    vision = onnx.version_converter.convert_version(vision, 20)
+    policy = onnx.version_converter.convert_version(policy, 20)
   vision = onnx.compose.add_prefix(promote(vision), 'v.')
   policy = onnx.compose.add_prefix(promote(policy), 'p.')
   t = template.graph
@@ -58,15 +66,15 @@ def build(vision, policy, template, target, promote):
   onnx.checker.check_model(model, full_check=True)
   onnx.save(model, target / 'driving_supercombo.onnx')
   head = onnx.utils.Extractor(onnx.shape_inference.infer_shapes(model, data_prop=True)).extract_model(
-    ['v.view', 'state_desire_q', 'state_feat_q', 'desire', 'traffic_convention', 'action_t'],
+    [pooled, 'state_desire_q', 'state_feat_q', 'desire', 'traffic_convention', 'action_t'],
     ['outputs','next_state_desire_q','next_state_feat_q'])
-  assert head.graph.input[0].name == 'v.view'
+  assert head.graph.input[0].name == pooled
   # Restore the order of the last 1024 pooled features before feeding the vision heads.
   indices = np.arange(1024,dtype=np.int64).reshape(2,512).T.ravel()
   head.graph.initializer.append(nh.from_array(indices,'reorder'))
   head.graph.input[0].CopyFrom(h.make_tensor_value_info('view_3',T.FLOAT,[1,1,1024]))
   head.graph.node.insert(0,h.make_node('Reshape',['view_3','pool_shape'],['pooled']))
   head.graph.initializer.append(nh.from_array(np.array([1,1024],dtype=np.int64),'pool_shape'))
-  head.graph.node.insert(1,h.make_node('Gather',['pooled','reorder'],['v.view'],axis=1))
+  head.graph.node.insert(1,h.make_node('Gather',['pooled','reorder'],[pooled],axis=1))
   onnx.checker.check_model(head, full_check=True)
   onnx.save(head, target / 'head.onnx')

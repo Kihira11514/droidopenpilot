@@ -74,9 +74,13 @@ public class AlignmentTest {
         assertNull(saved[0]);
         assertEquals(0,a.get().blocks);
         assertEquals(Math.atan2(.8,20)/6,a.get().yaw,1e-7);
+        assertEquals(Math.atan2(.8,20),a.get().yawSpread,1e-7);
         for (int i=0;i<10;i++) a.observe(pose(0,0),0);
+        assertTrue(a.get().yawSpread>Math.toRadians(2));
         assertEquals(Math.atan2(.8,20),a.get().yaw,1e-7);
-        feed(a,pose(0,0),500);
+        feed(a,pose(0,0),1);
+        assertEquals(0,a.get().yawSpread,0);
+        feed(a,pose(0,0),499);
         assertTrue(a.get().valid);
     }
 }

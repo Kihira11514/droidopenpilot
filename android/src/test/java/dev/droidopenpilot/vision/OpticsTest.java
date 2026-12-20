@@ -47,6 +47,26 @@ public class OpticsTest {
         assertSame(fallback,fallback.beamBaseline());
     }
 
+    @Test public void usePerFrameIntrinsicsWithoutRebuildingForSubpixelNoise() {
+        float[] base={3200,3200,2016,1512,0};
+        float[] atFocus={3210,3209,2016,1512,0};
+        assertSame(atFocus,Optics.selectIntrinsics(base,base,atFocus,4032,3024));
+        assertSame(atFocus,Optics.selectIntrinsics(base,atFocus,new float[]{3210.3f,3209,2016.2f,1512,0},4032,3024));
+        assertSame(base,Optics.selectIntrinsics(base,atFocus,new float[]{100,0,2016,1512,0},4032,3024));
+        assertSame(base,Optics.selectIntrinsics(base,atFocus,null,4032,3024));
+    }
+
+    @Test public void timingUsesTheSameRowOnBothSensorsOrFallsBackToFirstRow() {
+        long a=ExposureClock.middleDelay(12_000_000L,0,3000,3000);
+        long b=ExposureClock.middleDelay(8_000_000L,300,900,3000);
+        assertEquals(6_000_000L,a);
+        assertEquals(2_000_000L,b);
+        assertEquals(0,ExposureClock.skew(10_000_000,14_000_000,a,b));
+        assertEquals(-4_000_000,ExposureClock.skew(10_000_000,14_000_000,-1,b));
+        assertEquals(-1,ExposureClock.middleDelay(null,0,3000,3000));
+        assertEquals(-1,ExposureClock.middleDelay(50L,400,2700,3000));
+    }
+
     @Test public void crossRequestPairsWaitForTheLaggingSensor() {
         assertTrue(ExposureClock.awaitMetadata(500,0,2,1));
         assertTrue(ExposureClock.awaitMetadata(0,500,1,2));

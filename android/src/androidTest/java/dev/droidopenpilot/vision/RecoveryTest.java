@@ -62,20 +62,30 @@ public class RecoveryTest {
         }
     }
 
+    private static java.nio.ByteBuffer map(int... indices) {
+        var result=PipelineTest.direct(4*indices.length);
+        result.asIntBuffer().put(indices);
+        return result;
+    }
+
     @Test public void invalidNativeBuffersThrowThenRecover() {
         int n=Projection.FRAME;
         var plane=PipelineTest.direct(32);
         byte[] frame=new byte[2*n];
         byte[] output={7,8,9,10};
-        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,0,32,new int[]{-1},output,0));
-        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,16,17,new int[]{16},output,0));
-        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,16,16,new int[]{16},output,0));
-        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,0,8,new int[]{0,1},output,3));
+        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,0,32,map(-1),output,0));
+        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,16,17,map(16),output,0));
+        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,16,16,map(16),output,0));
+        assertThrows(IllegalArgumentException.class, () -> Pixels.gather(plane,0,8,map(0,1),output,3));
         assertThrows(IllegalArgumentException.class, () -> Pixels.normalize(frame,frame,plane.asFloatBuffer()));
         assertThrows(IllegalArgumentException.class, () -> Pixels.preview(frame,n+1,new int[4*Projection.PLANE]));
         assertArrayEquals(new byte[]{7,8,9,10},output);
         plane.put(0,(byte)53);
-        Pixels.gather(plane,0,32,new int[]{0},output,2);
+        var table=PipelineTest.direct(4*Projection.PLANE);
+        assertThrows(IllegalArgumentException.class, () -> Pixels.remap(new double[34],640,480,640,1,table));
+        assertThrows(IllegalArgumentException.class, () -> Pixels.remap(new double[34],640,480,640,1,table.asReadOnlyBuffer()));
+        assertThrows(IllegalArgumentException.class, () -> Pixels.remap(new double[33],640,480,640,1,table));
+        Pixels.gather(plane,0,32,map(0),output,2);
         assertArrayEquals(new byte[]{7,8,53,10},output);
     }
 }

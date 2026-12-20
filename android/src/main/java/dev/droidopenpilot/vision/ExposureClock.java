@@ -16,6 +16,18 @@ final class ExposureClock {
         return (left==0 && mainSize<2) || (right==0 && wideSize<2);
     }
 
+    // Camera2 SENSOR_ROLLING_SHUTTER_SKEW spans the entire active array,
+    // including the rows above and below the current output crop.
+    static long middleDelay(Long readout,int cropTop,int cropHeight,int sensorHeight) {
+        if (readout==null || readout<0 || readout>100_000_000L || sensorHeight<=0 ||
+                cropTop<0 || cropHeight<=0 || cropTop>sensorHeight-cropHeight) return -1;
+        return Math.round(readout*(cropTop+.5*cropHeight)/sensorHeight);
+    }
+
+    static long skew(long a,long b,long first,long second) {
+        return a-b+(first<0 || second<0 ? 0 : first-second);
+    }
+
     long get(long stamp, int lens) {
         for (long[] row : times) if (row[0]==stamp) return row[1+lens];
         return 0;
