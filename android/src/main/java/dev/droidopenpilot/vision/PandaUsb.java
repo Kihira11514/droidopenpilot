@@ -28,9 +28,16 @@ final class PandaUsb {
     private UsbDevice pending;
     private AlertDialog dialog;
     private boolean reading;
-    private volatile boolean closed;
+    private volatile boolean closed, streaming;
+    private final Signals signals;
+    private final android.widget.Button button;
+    private boolean background;
+    void pause() { background = true; streaming = false; }
+    void resume() { background = false; }
 
-    PandaUsb(Activity activity) {
+    PandaUsb(Activity activity, Signals signals, android.widget.Button button) {
+        this.signals = signals;
+        this.button = button;
         this.activity = activity;
         usb = activity.getSystemService(UsbManager.class);
         IntentFilter filter = new IntentFilter(ACTION);
@@ -56,6 +63,7 @@ final class PandaUsb {
     }
 
     void inspect() {
+        if (streaming) { streaming = false; return; }
         if (reading || pending != null) return;
         if (usb != null) {
             for (UsbDevice device : usb.getDeviceList().values()) {
@@ -134,8 +142,8 @@ final class PandaUsb {
     private void sample(UsbDevice device) {
         if (reading || closed) return;
         reading = true;
-        dialog = new AlertDialog.Builder(activity).setTitle("CAN 受信中")
-                .setMessage("5 秒間の受信件数を確認しています").setCancelable(false).show();
+        streaming = true;
+        button.setText("受信停止");
         new Thread(() -> {
             String message;
             try {
@@ -146,9 +154,12 @@ final class PandaUsb {
             String text = message;
             activity.runOnUiThread(() -> {
                 reading = false;
+                streaming = false;
+                signals.can.clear();
+                signals.steering.clear();
                 if (closed) return;
-                dialog.dismiss();
-                show(text);
+                button.setText("Panda");
+                if (!background) show(text);
             });
         }, "panda-can-in").start();
     }
@@ -169,12 +180,18 @@ final class PandaUsb {
                     if (ep.getAddress() != 0x81 || ep.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
                     if (!connection.claimInterface(iface, false)) throw new IOException("USB が使用中です");
                     try {
-                        PandaCan can = new PandaCan();
+                        PandaCan can = new PandaCan((bus, id, data, start, n) ->
+                                signals.accept(bus, id, data, start, n, SystemClock.elapsedRealtimeNanos()));
                         byte[] input = new byte[16384];
-                        long end = SystemClock.elapsedRealtime() + 5000;
-                        while (!closed && SystemClock.elapsedRealtime() < end) {
+                        int failures = 0;
+                        while (!closed && streaming) {
                             int n = connection.bulkTransfer(ep, input, input.length, 200);
-                            if (n < 0) throw new IOException("USB 応答なし。接続を確認してください");
+                            if (n < 0) {
+                                if (++failures >= 5) throw new IOException("USB 応答なし。接続を確認してください");
+                                SystemClock.sleep(40);
+                                continue;
+                            }
+                            failures = 0;
                             if (n == 0) SystemClock.sleep(10);
                             else can.accept(input, n);
                         }
@@ -196,7 +213,7 @@ final class PandaUsb {
         if (closed || activity.isFinishing() || activity.isDestroyed()) return;
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("Panda  /  USB 診断")
                 .setMessage(message).setPositiveButton("閉じる", null);
-        if (device != null) builder.setNeutralButton("CAN を5秒受信", (dialog, which) -> sample(device));
+        if (device != null) builder.setNeutralButton("CAN 受信開始", (dialog, which) -> sample(device));
         dialog = builder.show();
     }
 }

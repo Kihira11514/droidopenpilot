@@ -58,7 +58,7 @@ class Encoder:
     return self.builder.Output()
 
 
-def convert(model):
+def convert(model, *, dragon=False):
   graph = onnx.shape_inference.infer_shapes(model, data_prop=True).graph
   dims = {v.name: [d.dim_value for d in v.type.tensor_type.shape.dim] for v in graph.value_info}
   weights = {v.name: numpy_helper.to_array(v).astype(np.float32) for v in graph.initializer}
@@ -69,7 +69,8 @@ def convert(model):
     return [n, h, w, c]
 
   ids = {'div': encoder.tensor('input', nhwc('div'))}
-  for index, node in enumerate(graph.node[26:135], 26):
+  convolutions = graph.node[5:113] if dragon else graph.node[26:135]
+  for index, node in enumerate(convolutions, 26):
     src, *rest = node.input
     dst = node.output[0]
     a = ids[src]
@@ -117,12 +118,21 @@ def convert(model):
                     FilterHeight=h, FilterWidth=w, Padding=t.Padding.VALID, StrideH=1, StrideW=1)
     else:
       ids[dst] = op({'Relu':'RELU', 'Sigmoid':'LOGISTIC'}[node.op_type], [a], dst, shape)
-  assert nhwc('mean_1') == [1, 1, 1, 512]
+  assert nhwc('mean_1') == [1, 1, 1, 1024 if dragon else 512]
   return encoder.finish(ids['mean_1'])
 
 
-def split(model, promoted, folder):
-  (folder / 'encoder.tflite').write_bytes(convert(model))
+def split(model, promoted, folder, shared_encoder=None):
+  encoded = convert(model)
+  path = folder / 'encoder.tflite'
+  if shared_encoder is None:
+    path.write_bytes(encoded)
+  else:
+    if shared_encoder.read_bytes() != encoded:
+      raise ValueError('Shared encoder changed. Review Android model assets and selection.')
+    # Old builds may have a second copy in build/model/smoked.
+    if path.is_file() and path.read_bytes() == encoded:
+      path.unlink()
   head = onnx.utils.Extractor(onnx.shape_inference.infer_shapes(promoted, data_prop=True)).extract_model(
     ['view_3', 'state_desire_q', 'state_feat_q', 'desire', 'traffic_convention', 'action_t'],
     ['outputs', 'next_state_desire_q', 'next_state_feat_q'])

@@ -5,6 +5,9 @@ import android.net.Uri;
 import android.util.Log;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.BufferedWriter;
+import java.io.BufferedOutputStream;
+import java.io.DataOutputStream;
+import java.io.FileOutputStream;
 import java.io.File;
 import java.io.FileWriter;
 import org.junit.Test;
@@ -21,21 +24,35 @@ public class ReplayTest {
         File input = new File(context.getCacheDir(), name + ".mp4");
         assertTrue(input.isFile());
         FramePacker packer = new FramePacker();
-        File result = new File(context.getCacheDir(), name + ".csv");
+        byte[] pair = new byte[2*Projection.FRAME];
+        var args = InstrumentationRegistry.getArguments();
+        Network net = Network.valueOf(args.getString("network", "RELEASE"));
+        String outName = args.getString("export", name);
+        assertTrue(outName.matches("[A-Za-z0-9_-]+"));
+        File result = new File(context.getCacheDir(), outName + ".csv");
+        File raw = new File(context.getCacheDir(), outName + ".dat");
+        boolean full = args.containsKey("export");
+        if (full) {
+            assertTrue(result.createNewFile());
+            assertTrue(raw.createNewFile());
+        }
         long[] last = {-1, 0};
-        try (Supercombo model = Supercombo.open(context.getAssets());
+        try (Supercombo model = Supercombo.open(context.getAssets(), net);
+             DataOutputStream stream = full ? new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw))) : null;
              BufferedWriter writer = new BufferedWriter(new FileWriter(result))) {
-            writer.write("pts_us,left_logit,right_logit,plan_x9,plan_y9,yaw,pitch,gpu\n");
+            writer.write("pts_us,left_logit,right_logit,plan_x9,plan_y9,yaw,pitch,gpu,roll,height,progress\n");
             VideoFrames.read(context, Uri.fromFile(input), () -> true, (image, time, duration) -> {
                 assertTrue(time > last[0]);
                 last[0] = time;
                 last[1]++;
                 Alignment.Angles angles = packer.alignment.get();
-                packer.video(image);
-                float[] y = model.predict(packer.bytes);
+                packer.video(image,pair);
+                float[] y = model.predict(pair);
                 assertEquals(2580, y.length);
                 writer.write(time + "," + y[531] + "," + y[533] + "," + y[1052] + "," + y[1053]
-                        + "," + angles.yaw + "," + angles.pitch + "," + (model.encoder != null ? 1 : 0) + "\n");
+                        + "," + angles.yaw + "," + angles.pitch + "," + (model.encoder != null ? 1 : 0)
+                        + "," + angles.roll + "," + packer.height() + "," + angles.percent + "\n");
+                if (full) for (float value : y) stream.writeFloat(value);
                 packer.alignment.observe(y, null);
                 if (last[1] % 100 == 0) {
                     writer.flush();

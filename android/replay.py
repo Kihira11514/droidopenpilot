@@ -14,7 +14,7 @@ import numpy as np
 import onnxruntime as ort
 
 MODEL = Path(__file__).resolve().parent / 'build/model/driving_supercombo.onnx'
-LANES = [531, 533]  # Inner lane existence logits, in v1.0 output order.
+LANES = [531, 533]  # Inner lane existence logits, in v1.0.1 output order.
 PLAN_XY = [1052, 1053]  # Predicted X/Y at plan sample 9.
 
 
@@ -41,44 +41,75 @@ def compare_device(path, outputs, strict=False):
     np.testing.assert_allclose(phone, reference, atol=1e-4, rtol=1e-5)
 
 
+def rotation(roll, pitch, yaw):
+  c, s = np.cos(yaw), np.sin(yaw)
+  a, b = np.cos(pitch), np.sin(pitch)
+  u, v = np.cos(roll), np.sin(roll)
+  return np.array([[c*a, c*b*v-s*u, c*b*u+s*v],
+                   [s*a, s*b*v+c*u, s*b*u-c*v],
+                   [-b, a*v, a*u]])
+
+
 class Calibration:
-  """Estimate optical-axis offset from straight motion. No external vehicle speed is available."""
+  """Replay the mici calibrationd update. Recorded files lack an independent speed measurement."""
   def __init__(self):
-    self.yaw, self.pitch = 0., 0.
-    self.skip = 10
-    self.window = []
-    self.accepted = 0
+    self.rpy = np.zeros(3)
+    self.old = np.zeros(3)
+    self.smooth = 0
+    self.height = 1.22
+    self.history = np.zeros((50, 7))
+    self.seeded = False
+    self.index = self.block = self.valid = 0
+
+  @property
+  def angles(self):
+    return self.rpy + self.smooth*.1*(self.old-self.rpy)
+
+  @property
+  def progress(self):
+    return min(100, ((self.seeded+self.valid)*100+self.index)//6)
 
   def observe(self, row):
-    if self.skip:
-      self.skip -= 1
-      return False
-    forward, right, down, _, _, turn = row[887:893]
-    if forward < 6.7 or abs(turn) > .035:
-      return False
-    self.window.append(np.arctan2([right, down], forward))
-    if len(self.window) < 40:
-      return False
-    offset = np.median(self.window, axis=0)
-    spread = np.median(np.abs(self.window - offset), axis=0)
-    self.window.clear()
-    if np.any(spread > [.012, .018]):
-      return False
-    adjusted = np.array([self.yaw, self.pitch]) + np.where(abs(offset) > [.005, .006], offset, 0.)
-    if np.any(abs(adjusted) > [.10, .16]):
-      return False
-    self.skip = 10
-    self.accepted += 1
-    self.yaw, self.pitch = np.round(adjusted, 4)
-    return True
+    self.smooth = max(0, self.smooth-1)
+    forward, right, down, _, _, turn = map(float, row[887:893])
+    if forward <= 15*.44704 or abs(turn) >= np.radians(2) or not np.isfinite(row[887:917]).all():
+      return
+    if self.valid >= 5 and (np.arctan2(np.exp(float(row[894])), forward) >= np.radians(.25) or row[913] >= -3.5):
+      return
+    m = rotation(*self.angles) @ rotation(0., -np.arctan2(down, forward), np.arctan2(right, forward))
+    rpy = np.array([np.arctan2(m[2,1], m[2,2]), np.arctan2(-m[2,0], np.hypot(m[0,0], m[1,0])),
+                    np.arctan2(m[1,0], m[0,0])])
+    limit = .06912048084718224
+    rpy[1:] = np.clip(rpy[1:], [-.143101-.005, -limit-.005], [.22235988+.005, limit+.005])
+    sample = np.r_[rpy, row[899:902], row[907]]
+    self.history[self.block] = (self.index*self.history[self.block] + (100-self.index)*sample)/100
+    self.index = (self.index+1)%100
+    if self.index:
+      return
+    if not self.seeded:
+      self.seeded = True
+      self.rpy = self.history[0,:3].copy()
+      return
+    self.valid = max(self.valid, self.block+1)
+    self.block = (self.block+1)%50
+    h = self.history[:self.valid][np.arange(self.valid) != self.block]
+    self.rpy = h[:,:3].mean(axis=0)
+    self.height = h[:,6].mean()
+    if self.valid >= 5 and -.143101 < self.rpy[1] < .22235988 and abs(self.rpy[2]) < limit:
+      if np.any(np.ptp(h[:,1:3], axis=0) > np.radians([4, 2])):
+        self.old, self.smooth = self.rpy, 10
+        self.rpy = self.history[self.block-1,:3].copy()
+        self.valid = self.block = 0
+        self.height = 1.22
 
 
-def gather_indices(width, height, focal_ratio, horizon, yaw=0., pitch=0.):
+def gather_indices(width, height, focal_ratio, horizon, yaw=0., pitch=0., roll=0.):
   # Flattened I420 address map. Match Projection.java, including nearest-pixel sampling.
   area = width * height
   planes = []
   for focal, cy in [(910, 47.6), (455, 151.8)]:
-    c, s, cp, sp = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
+    # Maintain the public replay convention of pitch positive down.
+    m = rotation(roll, -pitch, yaw)
     for k in range(6):
       d = 1 if k < 4 else 2
       x = np.arange(256, dtype=np.float32) * (2 // d)
@@ -88,13 +119,28 @@ def gather_indices(width, height, focal_ratio, horizon, yaw=0., pitch=0.):
         y += k % 2
       rx = (x.astype(float)[None, :] * d - 256) / focal
       ry = (y.astype(float)[:, None] * d - cy) / focal
-      z = cp - sp * ry
-      depth = c*z - s*rx
-      u = np.rint(width * (.5 + focal_ratio * (c*rx + s*z) / depth) / d).clip(0, width // d - 1)
-      v = np.rint((height*horizon + width*focal_ratio * (cp*ry + sp) / depth) / d).clip(0, height // d - 1)
+      depth = m[0,0]+m[0,1]*rx+m[0,2]*ry
+      u = np.rint((width*.5 + width*focal_ratio*((m[1,0]+m[1,1]*rx+m[1,2]*ry)/depth))/d).clip(0, width//d-1)
+      v = np.rint((height*horizon + width*focal_ratio*((m[2,0]+m[2,1]*rx+m[2,2]*ry)/depth))/d).clip(0, height//d-1)
       offset = [0, 0, 0, 0, area, area + area // 4][k]
       planes.append(offset + u.astype(np.int32) + v.astype(np.int32) * (width // d))
   return np.array(planes).reshape(2, 6, 128, 256)
+
+
+def ichiro_output(raw):
+  # Same display layout as IchiroModel.display. The legacy network has no height or action output.
+  plans = raw[:4955].reshape(5, 991)
+  leads = raw[5755:5857].reshape(2, 51)
+  y = np.zeros(2580, dtype=np.float32)
+  y[917:1907] = plans[plans[:, 990].argmax(), :990]
+  y[:800] = raw[4955:5755]
+  y[887:899] = raw[5948:5960]
+  y[907], y[913] = 1.22, -10
+  selected = leads[leads[:, 48:].argmax(axis=0)]
+  y[1907:1979] = selected[:, :24].ravel()
+  y[1979:2051] = selected[:, 24:48].ravel()
+  y[2051:2054] = raw[5857:5860]
+  return y
 
 
 def replay(session, args, video):
@@ -105,12 +151,22 @@ def replay(session, args, video):
   if w < h or w % 2 or h % 2:
     raise ValueError('Expected an even-sized landscape video')
   index = gather_indices(w, h, args.focal_ratio, args.horizon)
-  feeds = {x.name: np.zeros(x.shape, dtype=np.uint8 if 'img' in x.name else np.float32) for x in session.get_inputs()}
+  feeds = {x.name: np.zeros(x.shape, dtype=np.uint8 if x.type == 'tensor(uint8)' else np.float32) for x in session.get_inputs()}
   feeds['traffic_convention'][0, 1] = 1
-  feeds['action_t'][0] = [.2, .4]
+  legacy = 'initial_state' in feeds
+  if not legacy:
+    feeds['action_t'][0] = [.2, .4]
   names = [o.name for o in session.get_outputs()]
-  rows, angles = [], []
+  rows, angles, rolls, heights, progress = [], [], [], [], []
   calibration = Calibration()
+  device_map = None
+  if args.use_device_angles:
+    records = np.genfromtxt(args.android_csv, names=True, delimiter=',')
+    device_map = np.column_stack([records['roll'],records['pitch'],records['yaw']])
+    if not np.isfinite(device_map).all():
+      raise ValueError('Non-finite device angles')
+  used = np.zeros(3)
+  max_angle_error = 0.
   # Match VideoFrames even across gaps. Consume only the first frame of each nonempty 50 ms interval.
   select = r'setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor((t+0.000001)*20)\,floor((prev_selected_t+0.000001)*20))'
   cmd = ['ffmpeg', '-nostdin', '-loglevel', 'error', '-threads', '2', '-noautorotate', '-i', str(video),
@@ -121,21 +177,45 @@ def replay(session, args, video):
     while raw := proc.stdout.read(w * h * 3 // 2):
       if len(raw) != w * h * 3 // 2:
         raise ValueError('Truncated frame')
-      feeds['new_img'] = np.frombuffer(raw, dtype=np.uint8)[index]
-      results = dict(zip(names, session.run(None, feeds), strict=True))
-      for key in ('state_img_q', 'state_desire_q', 'state_feat_q'):
-        feeds[key] = results['next_' + key]
-      row = results['outputs'][0]
+      # Keep the independent calibration running even in the optional common-pixel comparison.
+      if device_map is not None and len(rows) >= len(device_map):
+        raise ValueError('Missing device geometry')
+      geometry = calibration.angles if device_map is None else device_map[len(rows)]
+      max_angle_error = max(max_angle_error, float(np.max(np.abs(geometry-calibration.angles))))
+      if not np.array_equal(used, geometry):
+        roll, pitch, yaw = used = geometry
+        index = gather_indices(w, h, args.focal_ratio, args.horizon, yaw, -pitch, roll)
+      images = np.frombuffer(raw, dtype=np.uint8)[index]
+      if legacy:
+        buf = feeds['input_imgs'][0]
+        buf[:6] = buf[6:]
+        buf[6:] = images[0]
+        value = session.run(None, feeds)[0][0]
+        feeds['initial_state'][0] = value[5960:]
+        row = ichiro_output(value)
+      else:
+        feeds['new_img'] = images
+        results = dict(zip(names, session.run(None, feeds), strict=True))
+        for key in ('state_img_q', 'state_desire_q', 'state_feat_q'):
+          feeds[key] = results['next_' + key]
+        row = results['outputs'][0]
       if not np.isfinite(row).all():
         raise ValueError('Non-finite model output')
       rows.append(row.copy())
-      angles.append((calibration.yaw, calibration.pitch))
-      if not args.fixed and calibration.observe(row) and angles[-1] != (calibration.yaw, calibration.pitch):
-        index = gather_indices(w, h, args.focal_ratio, args.horizon, calibration.yaw, calibration.pitch)
+      roll, pitch, yaw = geometry
+      angles.append((yaw, -pitch))
+      rolls.append(roll)
+      heights.append(calibration.height)
+      progress.append(calibration.progress)
+      if not args.fixed:
+        calibration.observe(row)
     if proc.wait() or not rows:
       raise ValueError(f'Decode failed for {video}')
+  if device_map is not None:
+    print(f'Shared projection. Independent max angle difference {max_angle_error:.3g} radians')
   outputs = np.stack(rows)
-  np.savez(args.out / (video.stem + '.npz'), outputs=outputs, angles=angles, hz=20,
+  np.savez(args.out / (video.stem + '.npz'), outputs=outputs, angles=angles, roll=rolls, camera_height=heights,
+           progress=progress, hz=20,
            width=w, height=h, focal_ratio=args.focal_ratio, horizon=args.horizon)
   both = (outputs[:, LANES] >= 0).all(axis=1)
   print(f'{video.name}  {len(rows)} samples in {time.monotonic() - start:.1f}s, '
@@ -147,8 +227,10 @@ def replay(session, args, video):
 if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('files', nargs='+', type=Path)
+  parser.add_argument('--network', choices=['release', 'ichiro', 'cheddar', 'smoked', 'dragon'], default='release')
   parser.add_argument('--out', type=Path, required=True)
   parser.add_argument('--android-csv', type=Path, help='Compare a single video with ReplayTest output')
+  parser.add_argument('--use-device-angles', action='store_true', help='Replay the exact per-frame projection from the device CSV')
   parser.add_argument('--strict', action='store_true', help='Also enforce CPU tolerances on GPU output')
   parser.add_argument('--fixed', action='store_true', help='Disable automatic pitch/yaw correction')
   parser.add_argument('--focal-ratio', type=float, default=.66)
@@ -156,6 +238,8 @@ if __name__ == '__main__':
   args = parser.parse_args()
   if args.android_csv and len(args.files) != 1:
     parser.error('--android-csv requires one input video')
+  if args.use_device_angles and (args.fixed or not args.android_csv):
+    parser.error('--use-device-angles requires --android-csv and is incompatible with --fixed')
   if args.strict and not args.android_csv:
     parser.error('--strict requires --android-csv')
   if not (0 < args.focal_ratio < float('inf') and 0 <= args.horizon <= 1):
@@ -163,6 +247,7 @@ if __name__ == '__main__':
   args.out.mkdir(exist_ok=True, parents=True)
   options = ort.SessionOptions()
   options.intra_op_num_threads = 3
-  session = ort.InferenceSession(str(MODEL), sess_options=options, providers=['CPUExecutionProvider'])
+  model = MODEL if args.network == 'release' else MODEL.parent / args.network / MODEL.name
+  session = ort.InferenceSession(str(model), sess_options=options, providers=['CPUExecutionProvider'])
   for path in args.files:
     replay(session, args, path)

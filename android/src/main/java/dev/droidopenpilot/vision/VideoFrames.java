@@ -80,8 +80,8 @@ final class VideoFrames {
             }
             if (running.getAsBoolean() && first == Long.MIN_VALUE) throw new IOException("動画が空です");
         } finally {
-            if (decoder != null) decoder.release();
-            extractor.release();
+            try { if (decoder != null) decoder.release(); }
+            finally { extractor.release(); }
         }
     }
 }

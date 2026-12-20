@@ -58,6 +58,29 @@ public class InferenceTest {
         assertTrue(maxDistance < .20);
     }
 
+    @Test public void allPackagedNetworksLoadWithFreshHistory() throws Exception {
+        AssetManager assets = InstrumentationRegistry.getInstrumentation().getTargetContext().getAssets();
+        byte[] frame = new byte[2 * Projection.FRAME];
+        for (Network net : Network.values()) {
+            for (int i=0;i<frame.length;i++) frame[i]=(byte)(i/113);
+            try (Supercombo model = Supercombo.open(assets,net)) {
+                float[] y = model.predict(frame);
+                assertEquals(net.title, net.left,y[66],.04f);
+                assertEquals(net.title, net.score,y[531],.1f);
+                assertEquals(net.title, net.distance,y[1052],.10f);
+                for (int i=0;i<frame.length;i++) frame[i]+=17;
+                float[] second=model.predict(frame);
+                double expected=switch(net) {
+                    case DRAGON -> -1.475759;
+                    case ICHIRO -> -1.473804;
+                    case CHEDDAR -> -1.527318;
+                    default -> -1.719613;
+                };
+                assertEquals(net.title,expected,second[66],.04);
+            }
+        }
+    }
+
     @Test public void nativePreviewMatchesJavaReference() {
         byte[] bytes = new byte[2 * Projection.FRAME];
         new java.util.Random(381).nextBytes(bytes);

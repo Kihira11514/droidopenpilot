@@ -20,8 +20,8 @@ final class ImageEncoder implements AutoCloseable {
     private final Interpreter interpreter;
     private final GpuDelegate delegate;
 
-    ImageEncoder(AssetManager assets) throws IOException {
-        try (AssetFileDescriptor fd = assets.openFd("encoder.tflite");
+    ImageEncoder(AssetManager assets, Network net) throws IOException {
+        try (AssetFileDescriptor fd = assets.openFd((net == Network.SMOKED ? "" : net.prefix) + "encoder.tflite");
              FileInputStream file = new FileInputStream(fd.getFileDescriptor())) {
             var network = file.getChannel().map(FileChannel.MapMode.READ_ONLY, fd.getStartOffset(), fd.getLength());
             Interpreter.Options options = new Interpreter.Options().setNumThreads(3);
@@ -31,7 +31,7 @@ final class ImageEncoder implements AutoCloseable {
             try {
                 options.addDelegate(delegate);
                 interpreter = new Interpreter(network, options);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | LinkageError | OutOfMemoryError e) {
                 delegate.close();
                 throw e;
             }
@@ -56,7 +56,7 @@ final class ImageEncoder implements AutoCloseable {
     }
 
     @Override public void close() {
-        interpreter.close();
-        delegate.close();
+        try { interpreter.close(); }
+        finally { delegate.close(); }
     }
 }

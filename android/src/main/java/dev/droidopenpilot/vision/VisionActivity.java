@@ -21,21 +21,38 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
     private RoadView primary, secondary;
     private TextView state, message, model, camera, timing, skew, cameraTitle, skewTitle, scores;
     private PandaUsb panda;
+    private DiagnosticScreen external;
+    private TextView legend;
+    VisionSettings settings;
+    private boolean showSimulation;
+    String optics() { return video!=null ? "動画  •  推定画角" : engine!=null ? engine.packer.details : "停止中"; }
+    int received() { return signals.frames; }
+    String vwStatus() {
+        double unit=signals.unitFlag.at(android.os.SystemClock.elapsedRealtimeNanos(),5000);
+        return Double.isFinite(unit) ? "  VW 単位信号 "+(int)unit : "";
+    }
+    private final Signals signals = new Signals();
+    volatile VisionEngine.Stats last;
+    VisionEngine.Stats completed() {
+        VisionEngine running=engine;
+        return running==null ? null : running.latest;
+    }
     private Uri video;
     private boolean filePaused, ended;
     private Button toggle, live;
     private boolean useWide;
     private TextView calibration;
     private String inputStatus;
-    private VisionEngine engine;
+    private volatile VisionEngine engine;
     private boolean resumed, paused, requested, wideFirst = true;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setDecorFitsSystemWindows(false);
-        panda = new PandaUsb(this);
+        external = new DiagnosticScreen(this);
         buildUi();
+        configure();
         WindowInsetsController controller = getWindow().getInsetsController();
         if (controller != null) {
             controller.hide(WindowInsets.Type.systemBars());
@@ -113,6 +130,8 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         top.addView(logo, dp(30), dp(30));
         top.addView(label("  Droidpilot", 19, WHITE, true));
         state = label("", 12, MINT, true);
+        state.setMaxLines(2);
+        state.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         top.addView(state, new LinearLayout.LayoutParams(0, FILL, 1));
         live = action("カメラ");
         live.setId(R.id.camera);
@@ -121,15 +140,28 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
             select(null);
         });
         top.addView(live);
-        Button pick = action("動画を開く");
+        Button pick = action("動画");
         pick.setId(R.id.open_video);
         pick.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .setType("video/*").addCategory(Intent.CATEGORY_OPENABLE), 2));
         top.addView(pick);
         Button usb = action("Panda");
         usb.setId(R.id.panda);
+        panda = new PandaUsb(this,signals,usb);
         usb.setOnClickListener(v -> panda.inspect());
         top.addView(usb);
+        Button adjust=action("設定");
+        adjust.setId(R.id.settings);
+        adjust.setOnClickListener(v -> {
+            settings=new VisionSettings(this);
+            VisionSettings panel=settings;
+            settings.dialog.setOnDismissListener(d -> {
+                panel.dismiss();
+                if (settings==panel) settings=null;
+            });
+            settings.dialog.show();
+        });
+        top.addView(adjust);
         root.addView(top, FILL, dp(48));
 
         LinearLayout body = row();
@@ -155,7 +187,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         camera = metric(side, "2眼同期");
         skew = metric(side, "撮影時刻差");
         model = metric(side, "推論");
-        timing = metric(side, "処理時間");
+        timing = metric(side, "入力＋処理");
         toggle = new Button(this);
         toggle.setId(R.id.toggle);
         toggle.setTextColor(WHITE);
@@ -183,13 +215,46 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         body.addView(side, new LinearLayout.LayoutParams(0, FILL, .38f));
         root.addView(body, new LinearLayout.LayoutParams(FILL, 0, 1));
         LinearLayout foot = row();
-        foot.addView(label("●  推定進路    ", 11, MINT, false));
+        legend=label("●  予測進路    ",11,MINT,false);
+        foot.addView(legend);
         scores = label("●  車線", 11, WHITE, false);
         foot.addView(scores, new LinearLayout.LayoutParams(0, FILL, 1));
         calibration = label("校正待ち  /  制御なし", 11, MUTED, false);
-        foot.addView(calibration);
+        calibration.setMaxLines(1);
+        calibration.setAutoSizeTextTypeUniformWithConfiguration(8,11,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        foot.addView(calibration,new LinearLayout.LayoutParams(0,FILL,1.7f));
+        calibration.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         root.addView(foot, FILL, dp(28));
         setContentView(root);
+    }
+
+    private void configure() {
+        var prefs=getSharedPreferences("vision",0);
+        primary.configure(prefs);
+        secondary.configure(prefs);
+        legend.setVisibility(prefs.getBoolean("plan",true) ? View.VISIBLE : View.GONE);
+        scores.setVisibility(prefs.getBoolean("lanes",true) ? View.VISIBLE : View.INVISIBLE);
+        showSimulation=prefs.getBoolean("simulation",true);
+        external.enable(resumed && prefs.getBoolean("monitor",false));
+        if (Build.DEVICE.equals("bramble")) {
+            WindowManager.LayoutParams params=getWindow().getAttributes();
+            boolean steady=prefs.getBoolean("steady",true);
+            boolean sustained=getSystemService(PowerManager.class).isSustainedPerformanceModeSupported();
+            if (sustained) getWindow().setSustainedPerformanceMode(steady);
+            Log.i(StereoCamera.TAG,"steady="+steady+" sustainedPerformanceSupported="+sustained);
+            params.screenBrightness=prefs.getBoolean("dim",true) ? (steady ? .065f : .20f)
+                    : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+            getWindow().setAttributes(params);
+        }
+    }
+
+    void applySettings(android.content.SharedPreferences.Editor edit,boolean reload,boolean reset) {
+        if (reload) stop();
+        if (reset) for (String key:getSharedPreferences("vision",0).getAll().keySet())
+            if (key.startsWith("mount.")) edit.remove(key);
+        edit.apply();
+        configure();
+        if (reload && !paused) startIfReady();
     }
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
@@ -206,6 +271,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
     }
 
     @Override protected void onDestroy() {
+        if (settings!=null) settings.dialog.dismiss();
         panda.close();
         super.onDestroy();
     }
@@ -213,6 +279,8 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        panda.resume();
+        configure();
         startIfReady();
     }
 
@@ -232,24 +300,45 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         live.setText(video == null && Build.MODEL.equals("M07") ? (useWide ? "標準へ" : "広角へ") : "カメラ");
         inputStatus = "    動画・単眼";
         calibration.setText("校正待ち  /  制御なし");
-        engine = new VisionEngine(getApplicationContext(), this, video, useWide);
+        last=null;
+        signals.select(Signals.Profile.parse(getSharedPreferences("vision",0).getString("profile","")));
+        try {
+            engine = new VisionEngine(getApplicationContext(), this, video, useWide, signals);
+        } catch (OutOfMemoryError e) {
+            status("メモリが不足しています。ほかのアプリを閉じて再開してください",true);
+        } catch (RuntimeException | LinkageError e) {
+            Log.e(StereoCamera.TAG,"Vision startup",e);
+            status("入力を初期化できません。設定と権限を確認してください",true);
+        }
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] result) {
         super.onRequestPermissionsResult(code, permissions, result);
         if (code == 1) startIfReady();
+        if (code==3) {
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) {
+                getSharedPreferences("vision",0).edit().putBoolean("gps",false).apply();
+                Toast.makeText(this,"GNSS 車速はオフです",Toast.LENGTH_SHORT).show();
+            }
+            stop();
+            startIfReady();
+        }
     }
 
     private void stop() {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (engine != null) engine.stop();
         engine = null;
+        external.update(null);
+        last=null;
         primary.clear();
         secondary.clear();
     }
 
     @Override protected void onPause() {
         resumed = false;
+        panda.pause();
+        external.enable(false);
         stop();
         super.onPause();
     }
@@ -263,7 +352,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         toggle.setText(paused ? "開始" : video == null ? "停止" : "一時停止");
         scores.setText("●  車線");
         cameraTitle.setText(video == null ? "カメラ" : "動画位置");
-        skewTitle.setText(video == null ? "撮影時刻差" : "動画長");
+        skewTitle.setText(video == null ? "露光時刻差" : "動画長");
         model.setText("—");
         camera.setText("—");
         timing.setText("—");
@@ -288,33 +377,41 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
     }
 
     @Override public void frame(int[][] rgb, float[] output, VisionEngine.Stats stats) {
-        primary.update(rgb[wideFirst ? 1 : 0], wideFirst, output, true, stats.mono);
-        secondary.update(rgb[wideFirst ? 0 : 1], !wideFirst, output, false, stats.mono);
+        last=stats;
+        primary.update(rgb[wideFirst ? 1 : 0], wideFirst, output, true, stats.mono, stats.height);
+        secondary.update(rgb[wideFirst ? 0 : 1], !wideFirst, output, false, stats.mono, stats.height);
         if (stats.frames == 1) {
             message.setText("");
-            String source = video != null ? "動画・単眼" : stats.mono ? (useWide ? "広角・単眼" : "単眼ライブ") : "2眼ライブ";
-            inputStatus = getString(R.string.input_backend, source, stats.gpu ? "GPU" : "CPU");
+            String source = video != null ? "動画・単眼" : stats.mono ? (useWide ? "広角・単眼" : "単眼ライブ") : StereoCamera.BEAM ? "背面ステレオ" : "2眼ライブ";
+            inputStatus = getString(R.string.input_backend, source, stats.gpu ? "GPU + CPU" : "CPU")
+                    + "\n   " + stats.network.title;
             state.setText(inputStatus);
             state.setTextColor(MINT);
             if (video == null) cameraTitle.setText(stats.mono ? "カメラ" : "2眼同期");
         }
-        if (stats.frames % 4 != 1) return;
-        calibration.setText(stats.angles.valid ? String.format(Locale.US, "自動補正  左右 %+.1f°  上下 %+.1f°  /  制御なし",
-                Math.toDegrees(stats.angles.yaw), Math.toDegrees(stats.angles.pitch)) : "直進映像で自動補正  /  制御なし");
+        if (stats.frames % 4 != 1 && stats.frames!=1 && !Build.DEVICE.equals("bramble")) return;
+        external.update(stats);
+        String sim=showSimulation && stats.simulation!=null ?
+                String.format(Locale.US,"  模擬前輪 %+.2f°",stats.simulation.wheel()) : "";
+        String speed=video==null ? "  "+stats.speedSource : "";
+        calibration.setText(stats.angles.label()+speed+sim+"  /  制御なし");
         scores.setText(getString(R.string.lane_scores, percent(output[531]), percent(output[533])));
         if (video != null) {
             camera.setText(seconds(stats.timeUs));
             skew.setText(seconds(stats.durationUs));
         } else {
             camera.setText(stats.cameraHz == 0 ? "…" : String.format(Locale.US, "%.1f Hz", stats.cameraHz));
+            skewTitle.setText(stats.physicalTime ? "露光時刻差" : "時刻差");
             skew.setText(stats.mono ? "—" : String.format(Locale.US, "%.2f ms", stats.skewMs));
         }
         if (stats.thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
             calibration.setText("高温・処理速度を制限中  /  制御なし");
         } else if (VisionEngine.reducedPreview(stats.thermal) && video == null) {
-            calibration.setText("発熱・画面更新を半減中  /  制御なし");
+            calibration.setText(stats.angles.label()+"  発熱・描画を制限中  /  制御なし");
         }
         model.setText(stats.modelHz == 0 ? "…" : String.format(Locale.US, "%.1f Hz", stats.modelHz));
-        timing.setText(String.format(Locale.US, "%.0f ms", stats.latencyMs));
+        timing.setText(Float.isFinite(stats.inputMs) ?
+                String.format(Locale.US, "%.0f + %.0f ms", stats.inputMs,stats.latencyMs) :
+                String.format(Locale.US, "%.0f ms",stats.latencyMs));
     }
 }

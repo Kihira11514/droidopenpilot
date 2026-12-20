@@ -24,17 +24,26 @@ final class Supercombo implements AutoCloseable {
     private final ByteBuffer images;
     private final FloatBuffer values = buffer(2580 * 4).asFloatBuffer();
     private final OrtSession session;
+    private final IchiroModel ichiro;
     private static final String[] STATES = {"state_img_q", "state_desire_q", "state_feat_q"};
 
     Supercombo(AssetManager assets) throws IOException, OrtException {
-        this(assets, false);
+        this(assets, false, Network.RELEASE);
     }
     final ImageEncoder encoder;
-    private final FloatBuffer feature = buffer(512 * 4).asFloatBuffer();
+    private final FloatBuffer feature;
 
-    private Supercombo(AssetManager assets, boolean split) throws IOException, OrtException {
+    Supercombo(AssetManager assets, boolean split, Network net) throws IOException, OrtException {
+        feature = buffer(net.channels() * 4).asFloatBuffer();
+        ichiro = net == Network.ICHIRO ? new IchiroModel(assets) : null;
+        if (ichiro != null) {
+            images=null;
+            session=null;
+            encoder=null;
+            return;
+        }
         images = split ? null : buffer(2 * Projection.FRAME);
-        try (AssetFileDescriptor fd = assets.openFd(split ? "head.onnx" : "driving_supercombo.onnx");
+        try (AssetFileDescriptor fd = assets.openFd(net.prefix + (split ? "head.onnx" : "driving_supercombo.onnx"));
              FileInputStream file = new FileInputStream(fd.getFileDescriptor());
              OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
             ByteBuffer network = file.getChannel().map(FileChannel.MapMode.READ_ONLY, fd.getStartOffset(), fd.getLength());
@@ -51,8 +60,8 @@ final class Supercombo implements AutoCloseable {
             session = env.createSession(network, options);
         }
         try {
-            encoder = split ? new ImageEncoder(assets) : null;
-            if (split) inputs.put("view_3", OnnxTensor.createTensor(env, feature, new long[]{1,1,512}));
+            encoder = split ? new ImageEncoder(assets, net) : null;
+            if (split) inputs.put("view_3", OnnxTensor.createTensor(env, feature, new long[]{1,1,net.channels()}));
             else inputs.put("new_img", OnnxTensor.createTensor(env, images, new long[]{2,6,128,256}, OnnxJavaType.UINT8));
             inputs.put("desire", OnnxTensor.createTensor(env, new float[8]));
             // Japan, right-hand drive. Fixed timing inputs for passive bench use only.
@@ -63,7 +72,7 @@ final class Supercombo implements AutoCloseable {
                 inputs.put(STATES[i], state(i));
                 outputs.put("next_" + STATES[i], state(i));
             }
-        } catch (IOException | OrtException | RuntimeException | LinkageError e) {
+        } catch (IOException | OrtException | RuntimeException | LinkageError | OutOfMemoryError e) {
             close();
             throw e;
         }
@@ -81,6 +90,7 @@ final class Supercombo implements AutoCloseable {
     }
 
     float[] predict(byte[] frame) throws OrtException {
+        if (ichiro != null) return ichiro.predict(frame);
         if (encoder != null) encoder.encode(frame, feature);
         else { images.rewind(); images.put(frame).rewind(); }
         return predictHead(null);
@@ -109,27 +119,34 @@ final class Supercombo implements AutoCloseable {
     }
 
     static Supercombo open(AssetManager assets) throws IOException, OrtException {
-        if (!Build.DEVICE.equals("M07")) {
+        return open(assets, Network.RELEASE);
+    }
+
+    static Supercombo open(AssetManager assets, Network net) throws IOException, OrtException {
+        if (net != Network.ICHIRO && !Build.DEVICE.equals("M07")) {
             Supercombo candidate = null;
             try {
-                candidate = new Supercombo(assets, true);
-                candidate.checkAndReset();
+                candidate = new Supercombo(assets, true, net);
+                candidate.checkAndReset(net);
                 android.util.Log.i("Droidpilot", "GPU encoder verified");
                 return candidate;
+            } catch (OutOfMemoryError e) {
+                if (candidate != null) candidate.close();
+                throw e; // Do not attempt a second allocation on the CPU under memory pressure.
             } catch (Exception | LinkageError e) {
                 if (candidate != null) candidate.close();
                 android.util.Log.w("Droidpilot", "Falling back to CPU", e);
             }
         }
-        return new Supercombo(assets);
+        return new Supercombo(assets, false, net);
     }
 
-    private void checkAndReset() throws OrtException {
+    private void checkAndReset(Network net) throws OrtException {
         byte[] sample = new byte[2 * Projection.FRAME];
         for (int i = 0; i < sample.length; i++) sample[i] = (byte)(i / 113);
         float[] out = predict(sample);
-        if (Math.abs(out[66] + 1.71115f) > .04f || Math.abs(out[531] + 2.55396f) > .1f
-                || Math.abs(out[1052] - 12.85685f) > .10f) {
+        if (Math.abs(out[66] - net.left) > .04f || Math.abs(out[531] - net.score) > .1f
+                || Math.abs(out[1052] - net.distance) > .10f) {
             throw new IllegalStateException("GPU output outside reference tolerance");
         }
         encoder.reset();
@@ -140,10 +157,22 @@ final class Supercombo implements AutoCloseable {
         }
     }
 
-    @Override public void close() throws OrtException {
-        inputs.values().forEach(OnnxTensor::close);
-        outputs.values().forEach(OnnxTensor::close);
-        if (encoder != null) encoder.close();
-        session.close();
+    static void release(AutoCloseable resource) {
+        if (resource == null) return;
+        try { resource.close(); }
+        catch (Exception | LinkageError e) { android.util.Log.w(StereoCamera.TAG,"Model resource close",e); }
+    }
+
+    private boolean closed;
+    @Override public void close() {
+        if (closed) return;
+        closed=true;
+        inputs.values().forEach(Supercombo::release);
+        outputs.values().forEach(Supercombo::release);
+        inputs.clear();
+        outputs.clear();
+        release(encoder);
+        release(ichiro);
+        release(session);
     }
 }

@@ -24,8 +24,8 @@ public class LiveCameraTest {
 
     @Test public void bothInputsSwapAndRestart() {
         boolean mono = Build.MODEL.equals("M07") || Build.MODEL.equals("A015");
-        String large = mono ? "全景側・単眼" : "超広角";
-        String smallLabel = mono ? "中央・単眼" : "メイン";
+        String large = mono ? "全景側・単眼" : StereoCamera.BEAM ? "背面2・全景" : "超広角";
+        String smallLabel = mono ? "中央・単眼" : StereoCamera.BEAM ? "背面0・中央" : "メイン";
         try (ActivityScenario<VisionActivity> scene = ActivityScenario.launch(VisionActivity.class)) {
             awaitLens(scene, large);
             scene.onActivity(a -> {

@@ -18,8 +18,8 @@ android {
         minSdk 30
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 3
-        versionName '0.3.0'
+        versionCode 5
+        versionName '0.4.1'
         ndk { abiFilters 'arm64-v8a' }
     }
     compileOptions {
@@ -31,6 +31,7 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.car.app:app:1.7.0'
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
     implementation 'com.google.ai.edge.litert:litert:1.4.1'
     implementation 'com.google.ai.edge.litert:litert-gpu:1.4.1'
@@ -41,9 +42,12 @@ dependencies {
 }
 
 def prepareModel = tasks.register('prepareModel', Exec) {
-    inputs.files('prepare_model.py', 'encoder.py')
+    inputs.files('prepare_model.py', 'encoder.py', 'dragon.py')
+    outputs.file(layout.buildDirectory.file('model/ichiro/driving_supercombo.onnx'))
     for (name in ['driving_supercombo.onnx', 'head.onnx', 'encoder.tflite']) {
-        outputs.file(layout.buildDirectory.file("model/$name"))
+        for (dir in ['', 'cheddar/', 'smoked/', 'dragon/']) {
+            if (dir != 'smoked/' || name != 'encoder.tflite') outputs.file(layout.buildDirectory.file("model/$dir$name"))
+        }
     }
     commandLine 'uv', 'run', '--no-project', '--script', 'prepare_model.py'
 }

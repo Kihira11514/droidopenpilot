@@ -6,6 +6,10 @@ import java.io.IOException;
 final class PandaCan {
     private static final int[] LENGTHS = {0,1,2,3,4,5,6,7,8,12,16,20,24,32,48,64};
     private final byte[] packet = new byte[70];
+    interface Receiver { void packet(int bus, int id, byte[] data, int start, int n); }
+    private final Receiver receiver;
+    PandaCan() { this(null); }
+    PandaCan(Receiver receiver) { this.receiver = receiver; }
     private int used, size;
     final int[] counts = new int[8];
     int received, returned, rejected, lastBus, lastAddress, lastLength;
@@ -30,6 +34,9 @@ final class PandaCan {
             lastLength = size - 6;
             counts[lastBus]++;
             received++;
+            // Ignore returned, rejected, extended and FD packets even when the low bits match.
+            if (receiver != null && (header & 4) == 0 && (packet[0] & 1) == 0 && lastLength <= 8)
+                receiver.packet(lastBus, lastAddress, packet, 6, lastLength);
         }
     }
 
