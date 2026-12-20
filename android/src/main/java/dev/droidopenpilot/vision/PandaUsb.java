@@ -15,6 +15,9 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.SystemClock;
+import android.util.AtomicFile;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -31,6 +34,7 @@ final class PandaUsb {
     private volatile boolean closed, streaming;
     private final Signals signals;
     private final android.widget.Button button;
+    private final AtomicFile lastCheck;
     private boolean background;
     void pause() { background = true; streaming = false; }
     void resume() { background = false; }
@@ -40,6 +44,7 @@ final class PandaUsb {
         this.button = button;
         this.activity = activity;
         usb = activity.getSystemService(UsbManager.class);
+        lastCheck = new AtomicFile(new File(activity.getCacheDir(), "panda-check.txt"));
         IntentFilter filter = new IntentFilter(ACTION);
         // A signature permission also protects Android 11/12, before the export flags existed.
         int flags = Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_NOT_EXPORTED : 0;
@@ -83,7 +88,14 @@ final class PandaUsb {
                 return;
             }
         }
-        show("Panda が見つかりません。スマートフォンの USB ホスト端子に OTG で直接接続してください。");
+        String message = "Panda が見つかりません。Pixel などの USB ホスト端子に OTG で直接接続してください。";
+        if (lastCheck.getBaseFile().isFile()) {
+            try {
+                message += "\n\n前回の診断（現在の接続ではありません）\n"
+                        + new String(lastCheck.readFully(), StandardCharsets.UTF_8);
+            } catch (IOException ignored) { /* Evictable cache. */ }
+        }
+        show(message);
     }
 
     private void read(UsbDevice device) {
@@ -139,23 +151,41 @@ final class PandaUsb {
                 + " B（未解析）\n\nCAN 送信・設定変更・ファーム更新は行いません。";
     }
 
-    private void sample(UsbDevice device) {
-        if (reading || closed) return;
+    private boolean remember(String message) {
+        FileOutputStream out = null;
+        try {
+            out = lastCheck.startWrite();
+            out.write(message.getBytes(StandardCharsets.UTF_8));
+            lastCheck.finishWrite(out);
+            return true;
+        } catch (IOException e) {
+            lastCheck.failWrite(out);
+            return false;
+        }
+    }
+
+    private void sample(UsbDevice device, boolean timed) {
+        if (reading || closed || background) return;
         reading = true;
         streaming = true;
-        button.setText("受信停止");
+        button.setText(timed ? "診断中止" : "受信停止");
+        PandaCheck check = timed ? new PandaCheck(Signals.Profile.parse(
+                activity.getSharedPreferences("vision", 0).getString("profile", ""))) : null;
         new Thread(() -> {
             String message;
+            String stamp = timed ? String.format(Locale.US, "%1$tF %1$tT%n", System.currentTimeMillis()) : "";
+            if (timed) remember(stamp + "診断開始（未完了）");
             try {
-                message = receive(device);
+                message = receive(device, check);
             } catch (IOException | RuntimeException e) {
                 message = "受信エラー  " + e.getMessage();
             }
+            if (timed && !remember(stamp + message)) message += "\n結果を端末に保存できませんでした。";
             String text = message;
             activity.runOnUiThread(() -> {
                 reading = false;
                 streaming = false;
-                signals.disconnect();
+                if (!timed) signals.disconnect();
                 if (closed) return;
                 button.setText("Panda");
                 if (!background) show(text);
@@ -163,7 +193,7 @@ final class PandaUsb {
         }, "panda-can-in").start();
     }
 
-    private String receive(UsbDevice device) throws IOException {
+    private String receive(UsbDevice device, PandaCheck check) throws IOException {
         UsbDeviceConnection connection = usb.openDevice(device);
         if (connection == null) throw new IOException("Panda が切断されました");
         try {
@@ -179,12 +209,14 @@ final class PandaUsb {
                     if (ep.getAddress() != 0x81 || ep.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
                     if (!connection.claimInterface(iface, false)) throw new IOException("USB が使用中です");
                     try {
-                        PandaCan can = new PandaCan((bus, id, data, start, n) ->
+                        PandaCan can = check != null ? null : new PandaCan((bus, id, data, start, n) ->
                                 signals.accept(bus, id, data, start, n, SystemClock.elapsedRealtimeNanos()));
                         byte[] input = new byte[16384];
                         int failures = 0;
+                        long start = SystemClock.elapsedRealtime();
                         while (!closed && streaming) {
                             int n = connection.bulkTransfer(ep, input, input.length, 200);
+                            if (check != null) check.transfer(input, n);
                             if (n < 0) {
                                 if (++failures >= 5) throw new IOException("USB 応答なし。接続を確認してください");
                                 SystemClock.sleep(40);
@@ -192,9 +224,15 @@ final class PandaUsb {
                             }
                             failures = 0;
                             if (n == 0) SystemClock.sleep(10);
-                            else can.accept(input, n);
+                            else if (can != null) can.accept(input, n);
+                            if (check != null && SystemClock.elapsedRealtime() - start >= PandaCheck.DURATION_MS) {
+                                // An empty read is normal on the bench. Recheck the device before reporting.
+                                if (query(connection, 0xc1, 64)[0] != 3) throw new IOException("Black Panda を再確認できません");
+                                if (!streaming || closed) break;
+                                return check.report(SystemClock.elapsedRealtime() - start);
+                            }
                         }
-                        return can.summary();
+                        return can != null ? can.summary() : "診断を中止しました。";
                     } finally {
                         connection.releaseInterface(iface);
                     }
@@ -212,7 +250,9 @@ final class PandaUsb {
         if (closed || activity.isFinishing() || activity.isDestroyed()) return;
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("Panda  /  USB 診断")
                 .setMessage(message).setPositiveButton("閉じる", null);
-        if (device != null) builder.setNeutralButton("CAN 受信開始", (dialog, which) -> sample(device));
+        if (device != null) builder.setNeutralButton("CAN 受信開始", (dialog, which) -> sample(device, false))
+                .setNegativeButton("10秒テスト", (dialog, which) -> sample(device, true))
+                .setMessage(message + "\n10秒テストは端末に直近の集計のみを残します。");
         dialog = builder.show();
     }
 }

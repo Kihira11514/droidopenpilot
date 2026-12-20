@@ -6,7 +6,7 @@ Flowpilot の発想を引き継ぎ、スマートフォンのカメラや録画�
 
 ### APK の使い方
 
-Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインストールします。0.5.0 は 8 種類のモデルを同梱し、同じ重みの配布元を含めて 12 項目から選べます。実行時の root、Termux、ネット接続は不要です。アプリはカメラ映像や位置情報を保存・送信しません。
+Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインストールします。0.5.1 は 8 種類のモデルを同梱し、同じ重みの配布元を含めて 12 項目から選べます。実行時の root、Termux、ネット接続は不要です。アプリはカメラ映像や位置情報を保存・送信しません。
 
 1. 横向きでアプリを開き、ライブ撮影にはカメラの使用を許可します。小画面をタップすると表示が入れ替わります。「停止」やバックグラウンドへの移行で撮影と推論が止まります。
 2. 「動画」から回転情報のない横長の動画を選びます。H.264 の MP4 で動作を確認しています。動画は単眼として扱い、音声は使いません。「設定」の「録画の入力画角」で投影条件を選びます。元の画角での表示をオフにするとモデルに渡した全景を確認できます。一時停止、再開、先頭からの再解析ができます。「カメラ」でライブに戻ります。
@@ -53,6 +53,15 @@ Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインスト�
 - 「CAN 記録を調べる」で、選んだ受信形式に合わせて ASCII の `candump -L` 記録（`can0`、32 MiB まで）をオフラインで集計します。VW MEB 2024 では記録に含まれる CAN FD の `ESC_51` の四輪速も確認できます。記録の値はライブ校正や外部画面の停車判定に入りません。
 - 操舵はアプリ内の単軌モデルでシミュレーションします。対応モデルの横加速度と車速から曲率を求め、旧モデル・dragonpilot・StarPilot は予測進路を使います。ホイールベースの初期値 2.7 m と仮の前輪角速度上限 25°/s は試験用です。模擬前輪角と CAN から受けるハンドル角は別の値です。制御指令を生成・送信する機能はありません。
 
+#### Black Panda の 10 秒テスト
+
+1. まず CAN 側を接続せず、スマートフォンと Black Panda をデータ通信対応の USB OTG ケーブルで直接つなぎます。1 台の Panda はスマートフォン 1 台ずつで確認します。
+2. Droidpilot で「Panda」を押し、Android の USB アクセスを許可します。Black Panda と CAN パケット版 4 が表示されたら「10秒テスト」を選び、結果が出るまでアプリを前面に保ちます。「診断中止」または画面を離れる操作で中断します。
+3. USB 応答は空の読み取りも含みます。単体で USB 応答があり、読取エラーがなく、CAN 受信が 0 件なら USB の疎通まで確認できています。CAN 受信には信号が流れるベンチなどが必要です。受信件数にはエコー、拒否、末尾の未完パケットは含みません。
+4. 車速や操舵角の候補を数えるときは、信号源に合う受信形式を「設定」で適用し、同じテストを繰り返します。候補はバス 0 の標準 ID の Classic CAN から集計します。テスト中の値はライブの校正・停車判定には使用しません。
+
+アプリの専用キャッシュには直近の診断日時と集計またはエラーだけを残します。Panda を外して「Panda」を押すと前回の結果を確認できます。Android によるキャッシュ消去後は表示されません。USB で PC に戻してから開発版の結果を読む場合は `adb -s "$SERIAL" shell run-as dev.droidopenpilot.vision cat cache/panda-check.txt` を使えます。接続中も PC で確認したい場合だけ、同じ信頼できる Wi-Fi で Android のワイヤレスデバッグをペア設定します。試験後はオフにします。
+
 ### ビルドとテスト
 
 JDK 21、[Rust](https://rustup.rs/)（rustc 1.90 で検証）、Android SDK Platform 35、Build Tools 35、NDK 27.2.12479018、CMake 3.22.1、[uv](https://docs.astral.sh/uv/) を用意し、`ANDROID_HOME` を設定します。初回ビルドで Gradle、依存ライブラリ、モデルを取得します。上流のサブモジュールの展開は不要です。
@@ -79,6 +88,15 @@ adb -s "$SERIAL" shell am instrument -w "$pkg.test/androidx.test.runner.AndroidJ
 [Rust の画像処理](android/src/main/rust/pixels.rs) は 画角と歪み補正の参照表を再利用し、arm64 の NEON で画素を並べ替え、2 時点の入力を正規化し、プレビューを生成します。CMake が rustc で直接ビルドします。JNI 側でバッファの長さを検査し、カメラ画像は再利用するフレームに直接書き込みます。モデル切り替え時は旧セッションの処理と解放を待ちます。公式と Smoked Cheddar では変換後の画像エンコーダがバイト単位で一致することを確認し、そのファイルだけを共有します。
 
 実機テストの `PipelineTest` は 720p 相当の合成入力を使い、準備 80 回の後に 400 回の前処理と表示画像生成を測ります。カメラ、推論、画面描画の時間は含みません。`RecoveryTest` は不正なバッファ、空の動画からの復帰、連続した再起動を検査します。実際のメモリ枯渇や Android によるプロセス終了を再現する試験ではありません。
+
+`PandaBenchTest` は USB ホスト機能と合成パケットの分割、復号、誤り検出、信号の失効を確認します。USB 機器は開きません。`CanTraceTest` は任意の記録照合用です。車速と操舵角の行だけを抽出した `candump -L` の記録と、DBC などで独立に求めた正解値を行順に用意します。正解値は車速なら `v 36.0`（km/h）、操舵角なら `a -2.8`（度）のように 1 行 1 件です。
+
+```sh
+adb -s "$SERIAL" shell -T run-as "$pkg" dd of=cache/sample.log bs=65536 < sample.log
+adb -s "$SERIAL" shell -T run-as "$pkg" dd of=cache/sample.values bs=65536 < sample.values
+adb -s "$SERIAL" shell am instrument -w -e class "$pkg.CanTraceTest" \
+  -e canTrace sample -e canProfile MQB "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+```
 
 arm64 の開発機では Android 端末を使わずに Rust の処理を確認できます。上と同じく `android/` で実行します。
 
