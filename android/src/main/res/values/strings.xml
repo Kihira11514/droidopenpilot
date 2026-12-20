@@ -1,3 +1,4 @@
 <resources>
+    <string name="input_backend">"   %1$s  %2$s"</string>
     <string name="lane_scores">●  車線   左 %1$d%%   右 %2$d%%</string>
 </resources>

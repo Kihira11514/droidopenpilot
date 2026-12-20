@@ -21,39 +21,49 @@ import ai.onnxruntime.OrtSession;
 final class Supercombo implements AutoCloseable {
     private final OrtEnvironment env = OrtEnvironment.getEnvironment();
     private final Map<String, OnnxTensor> inputs = new HashMap<>(), outputs = new HashMap<>();
-    private final ByteBuffer images = buffer(2 * Projection.FRAME);
+    private final ByteBuffer images;
     private final FloatBuffer values = buffer(2580 * 4).asFloatBuffer();
     private final OrtSession session;
     private static final String[] STATES = {"state_img_q", "state_desire_q", "state_feat_q"};
 
     Supercombo(AssetManager assets) throws IOException, OrtException {
-        try (AssetFileDescriptor fd = assets.openFd("driving_supercombo.onnx");
+        this(assets, false);
+    }
+    final ImageEncoder encoder;
+    private final FloatBuffer feature = buffer(512 * 4).asFloatBuffer();
+
+    private Supercombo(AssetManager assets, boolean split) throws IOException, OrtException {
+        images = split ? null : buffer(2 * Projection.FRAME);
+        try (AssetFileDescriptor fd = assets.openFd(split ? "head.onnx" : "driving_supercombo.onnx");
              FileInputStream file = new FileInputStream(fd.getFileDescriptor());
              OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
             ByteBuffer network = file.getChannel().map(FileChannel.MapMode.READ_ONLY, fd.getStartOffset(), fd.getLength());
-            // Medians on the same input sequence favor different CPU counts on the two Pixels.
+            // Single-threaded head on bramble leaves the other big core for Camera2 and the GPU driver.
             int threads = switch (Build.DEVICE) {
-                case "bramble" -> 4;
-                case "bluejay" -> 2;
+                case "bramble" -> split ? 1 : 4;
+                case "bluejay", "Tetris", "M07" -> 2;
                 default -> 3;
             };
             options.setIntraOpNumThreads(threads);
             options.setInterOpNumThreads(1);
             options.addConfigEntry("session.intra_op.allow_spinning", "0");
+
             session = env.createSession(network, options);
         }
         try {
-            inputs.put("new_img", OnnxTensor.createTensor(env, images, new long[]{2,6,128,256}, OnnxJavaType.UINT8));
+            encoder = split ? new ImageEncoder(assets) : null;
+            if (split) inputs.put("view_3", OnnxTensor.createTensor(env, feature, new long[]{1,1,512}));
+            else inputs.put("new_img", OnnxTensor.createTensor(env, images, new long[]{2,6,128,256}, OnnxJavaType.UINT8));
             inputs.put("desire", OnnxTensor.createTensor(env, new float[8]));
             // Japan, right-hand drive. Fixed timing inputs for passive bench use only.
             inputs.put("traffic_convention", OnnxTensor.createTensor(env, new float[][]{{0,1}}));
             inputs.put("action_t", OnnxTensor.createTensor(env, new float[][]{{0.2f,0.4f}}));
             outputs.put("outputs", OnnxTensor.createTensor(env, values, new long[]{1,2580}));
-            for (int i = 0; i < STATES.length; i++) {
+            for (int i = split ? 1 : 0; i < STATES.length; i++) {
                 inputs.put(STATES[i], state(i));
                 outputs.put("next_" + STATES[i], state(i));
             }
-        } catch (OrtException | RuntimeException e) {
+        } catch (IOException | OrtException | RuntimeException | LinkageError e) {
             close();
             throw e;
         }
@@ -71,10 +81,18 @@ final class Supercombo implements AutoCloseable {
     }
 
     float[] predict(byte[] frame) throws OrtException {
-        images.rewind();
-        images.put(frame).rewind();
+        if (encoder != null) encoder.encode(frame, feature);
+        else { images.rewind(); images.put(frame).rewind(); }
+        return predictHead(null);
+    }
+
+    float[] predictHead(FloatBuffer encoded) throws OrtException {
+        if (encoded != null) {
+            feature.rewind();
+            feature.put(encoded).rewind();
+        }
         try (OrtSession.Result result = session.run(inputs, outputs)) {
-            if (result.size() != 4) throw new IllegalStateException("Model output mismatch");
+            if (result.size() != (encoder == null ? 4 : 3)) throw new IllegalStateException("Model output mismatch");
             float[] data = new float[values.capacity()];
             values.rewind();
             values.get(data).rewind();
@@ -82,6 +100,7 @@ final class Supercombo implements AutoCloseable {
                 if (!Float.isFinite(value)) throw new IllegalStateException("Invalid model output");
             }
             for (String name : STATES) {
+                if (!inputs.containsKey(name)) continue;
                 String next = "next_" + name;
                 outputs.put(next, inputs.put(name, outputs.get(next)));
             }
@@ -89,9 +108,42 @@ final class Supercombo implements AutoCloseable {
         }
     }
 
+    static Supercombo open(AssetManager assets) throws IOException, OrtException {
+        if (!Build.DEVICE.equals("M07")) {
+            Supercombo candidate = null;
+            try {
+                candidate = new Supercombo(assets, true);
+                candidate.checkAndReset();
+                android.util.Log.i("Droidpilot", "GPU encoder verified");
+                return candidate;
+            } catch (Exception | LinkageError e) {
+                if (candidate != null) candidate.close();
+                android.util.Log.w("Droidpilot", "Falling back to CPU", e);
+            }
+        }
+        return new Supercombo(assets);
+    }
+
+    private void checkAndReset() throws OrtException {
+        byte[] sample = new byte[2 * Projection.FRAME];
+        for (int i = 0; i < sample.length; i++) sample[i] = (byte)(i / 113);
+        float[] out = predict(sample);
+        if (Math.abs(out[66] + 1.71115f) > .04f || Math.abs(out[531] + 2.55396f) > .1f
+                || Math.abs(out[1052] - 12.85685f) > .10f) {
+            throw new IllegalStateException("GPU output outside reference tolerance");
+        }
+        encoder.reset();
+        // Only a single inference has run: the pristine input buffers are now in outputs.
+        for (int i = 1; i < STATES.length; i++) {
+            String key = STATES[i], next = "next_" + key;
+            outputs.put(next, inputs.put(key, outputs.get(next)));
+        }
+    }
+
     @Override public void close() throws OrtException {
         inputs.values().forEach(OnnxTensor::close);
         outputs.values().forEach(OnnxTensor::close);
+        if (encoder != null) encoder.close();
         session.close();
     }
 }

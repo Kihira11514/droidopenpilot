@@ -9,14 +9,27 @@ import java.nio.ByteBuffer;
 final class FramePacker {
     private final Projection[] projections = new Projection[2];
     private final Size[] sizes = new Size[2];
+    final Alignment alignment = new Alignment();
+    private Alignment.Angles angles;
+
+    private void updateMap() {
+        Alignment.Angles next = alignment.get();
+        if (angles != null && (angles.pitch != next.pitch || angles.yaw != next.yaw)) {
+            sizes[0] = sizes[1] = null;
+        }
+        angles = next;
+    }
+
     final byte[] bytes = new byte[2 * Projection.FRAME];
 
     void camera(Image main, Image wide, StereoCamera.Lens[] lenses) {
+        updateMap();
         pack(0, main, lenses[0]);
         pack(1, wide == null ? main : wide, lenses[lenses.length - 1]);
     }
 
     void video(Image image) {
+        updateMap();
         pack(0, image, null);
         pack(1, image, null);
     }
@@ -27,9 +40,9 @@ final class FramePacker {
         if (!size.equals(sizes[index])) {
             sizes[index] = size;
             // Dashcam fallback assumptions are also used in replay.py.
-            float focal = lens == null ? size.getWidth() * .46f : lens.focal(size);
+            double focal = lens == null ? size.getWidth() * .66 : lens.focal(size);
             projections[index] = new Projection(index == 1, size.getWidth(), size.getHeight(), focal,
-                    lens == null ? .60f : .50f);
+                    lens == null ? .60 : .50, angles.yaw, angles.pitch);
         }
         Image.Plane[] planes = image.getPlanes();
         for (int p = 0; p < 3; p++) {

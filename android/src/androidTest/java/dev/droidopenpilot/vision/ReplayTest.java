@@ -23,17 +23,20 @@ public class ReplayTest {
         FramePacker packer = new FramePacker();
         File result = new File(context.getCacheDir(), name + ".csv");
         long[] last = {-1, 0};
-        try (Supercombo model = new Supercombo(context.getAssets());
+        try (Supercombo model = Supercombo.open(context.getAssets());
              BufferedWriter writer = new BufferedWriter(new FileWriter(result))) {
-            writer.write("pts_us,left_logit,right_logit,plan_x9,plan_y9\n");
+            writer.write("pts_us,left_logit,right_logit,plan_x9,plan_y9,yaw,pitch,gpu\n");
             VideoFrames.read(context, Uri.fromFile(input), () -> true, (image, time, duration) -> {
                 assertTrue(time > last[0]);
                 last[0] = time;
                 last[1]++;
+                Alignment.Angles angles = packer.alignment.get();
                 packer.video(image);
                 float[] y = model.predict(packer.bytes);
                 assertEquals(2580, y.length);
-                writer.write(time + "," + y[531] + "," + y[533] + "," + y[1052] + "," + y[1053] + "\n");
+                writer.write(time + "," + y[531] + "," + y[533] + "," + y[1052] + "," + y[1053]
+                        + "," + angles.yaw + "," + angles.pitch + "," + (model.encoder != null ? 1 : 0) + "\n");
+                packer.alignment.observe(y, null);
                 if (last[1] % 100 == 0) {
                     writer.flush();
                     Log.i("DroidpilotTest", "video samples=" + last[1] + " timeUs=" + time);

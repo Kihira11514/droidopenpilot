@@ -40,7 +40,7 @@ public class ReplayUiTest {
             });
             await(scene, "中央・単眼");
             scene.onActivity(a -> a.findViewById(R.id.camera).performClick());
-            await(scene, android.os.Build.MODEL.equals("M07") ? "全景側・単眼" : "超広角");
+            await(scene, (android.os.Build.MODEL.equals("M07") || android.os.Build.MODEL.equals("A015")) ? "全景側・単眼" : "超広角");
         }
     }
 }

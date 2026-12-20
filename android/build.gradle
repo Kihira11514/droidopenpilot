@@ -5,34 +5,46 @@ plugins {
 android {
     namespace 'dev.droidopenpilot.vision'
     compileSdk 35
+    ndkVersion '27.2.12479018'
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
 
     defaultConfig {
         applicationId 'dev.droidopenpilot.vision'
         minSdk 30
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 2
-        versionName '0.2.0'
+        versionCode 3
+        versionName '0.3.0'
         ndk { abiFilters 'arm64-v8a' }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    androidResources { noCompress += 'onnx' }
+    androidResources { noCompress += ['onnx', 'tflite'] }
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('model')
 }
 
 dependencies {
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
+    implementation 'com.google.ai.edge.litert:litert:1.4.1'
+    implementation 'com.google.ai.edge.litert:litert-gpu:1.4.1'
+    implementation 'com.google.ai.edge.litert:litert-gpu-api:1.4.1'
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 }
 
 def prepareModel = tasks.register('prepareModel', Exec) {
-    inputs.file('prepare_model.py')
-    outputs.file(layout.buildDirectory.file('model/driving_supercombo.onnx'))
+    inputs.files('prepare_model.py', 'encoder.py')
+    for (name in ['driving_supercombo.onnx', 'head.onnx', 'encoder.tflite']) {
+        outputs.file(layout.buildDirectory.file("model/$name"))
+    }
     commandLine 'uv', 'run', '--no-project', '--script', 'prepare_model.py'
 }
 tasks.named('preBuild').configure { dependsOn prepareModel }

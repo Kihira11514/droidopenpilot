@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22)
+project(vision C)
+add_library(vision SHARED vision.c)
+target_compile_options(vision PRIVATE -O3 -Wall -Wextra -Werror)
+target_link_options(vision PRIVATE "-Wl,-z,max-page-size=16384")

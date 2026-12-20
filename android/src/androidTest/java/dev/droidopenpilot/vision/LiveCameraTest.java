@@ -23,7 +23,7 @@ public class LiveCameraTest {
     }
 
     @Test public void bothInputsSwapAndRestart() {
-        boolean mono = Build.MODEL.equals("M07");
+        boolean mono = Build.MODEL.equals("M07") || Build.MODEL.equals("A015");
         String large = mono ? "全景側・単眼" : "超広角";
         String smallLabel = mono ? "中央・単眼" : "メイン";
         try (ActivityScenario<VisionActivity> scene = ActivityScenario.launch(VisionActivity.class)) {
@@ -43,6 +43,11 @@ public class LiveCameraTest {
                 assertTrue(button.performClick());
             });
             awaitLens(scene, smallLabel);
+            if (Build.MODEL.equals("M07")) {
+                scene.onActivity(a -> assertTrue(a.findViewById(R.id.camera).performClick()));
+                awaitLens(scene, large);
+                scene.onActivity(a -> assertEquals("標準へ", ((android.widget.Button)a.findViewById(R.id.camera)).getText().toString()));
+            }
             scene.recreate();
             awaitLens(scene, large);
         }

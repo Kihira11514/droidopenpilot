@@ -29,4 +29,43 @@ public class InferenceTest {
             }
         }
     }
+
+    @Test public void selectedBackendMatchesCpuAcrossImageHistory() throws Exception {
+        AssetManager assets = InstrumentationRegistry.getInstrumentation().getTargetContext().getAssets();
+        byte[] frame = new byte[2 * Projection.FRAME];
+        float[][] reference = new float[8][];
+        double maxLane = 0, maxDistance = 0;
+        for (int run = 0; run < 2; run++) {
+            try (Supercombo m = run == 0 ? new Supercombo(assets) : Supercombo.open(assets)) {
+                if (run == 1) Log.i("DroidpilotTest", "Backend " + (m.encoder == null ? "CPU" : "GPU"));
+                for (int k = 0; k < reference.length; k++) {
+                    for (int j = 0; j < frame.length; j++) frame[j] = (byte)(j / 113 + k * 17);
+                    float[] out = m.predict(frame);
+                    if (run == 0) { reference[k] = out; continue; }
+                    for (int i : new int[]{531, 533}) {
+                        double actual = 1 / (1 + Math.exp(-out[i]));
+                        double expected = 1 / (1 + Math.exp(-reference[k][i]));
+                        maxLane = Math.max(maxLane, Math.abs(actual - expected));
+                    }
+                    for (int i : new int[]{66, 132, 1052, 1053}) {
+                        maxDistance = Math.max(maxDistance, Math.abs(out[i] - reference[k][i]));
+                    }
+                }
+            }
+        }
+        Log.i("DroidpilotTest", "maxLane=" + maxLane + " maxDistance=" + maxDistance);
+        assertTrue(maxLane < .03);
+        assertTrue(maxDistance < .20);
+    }
+
+    @Test public void nativePreviewMatchesJavaReference() {
+        byte[] bytes = new byte[2 * Projection.FRAME];
+        new java.util.Random(381).nextBytes(bytes);
+        int[] ref = new int[Projection.W * Projection.H], actual = new int[ref.length];
+        for (int offset : new int[]{0, Projection.FRAME}) {
+            Projection.preview(bytes, offset, ref);
+            Pixels.preview(bytes, offset, actual);
+            assertArrayEquals(ref, actual);
+        }
+    }
 }

@@ -17,6 +17,7 @@ import android.util.Range;
 import android.util.Size;
 import android.util.SizeF;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -53,11 +54,12 @@ final class StereoCamera {
     }
 
     private final Listener listener;
+    private final boolean preferWide;
     private final CameraManager manager;
-    private final HandlerThread thread = new HandlerThread("physical-cameras");
+    private final HandlerThread thread = new HandlerThread("physical-cameras", android.os.Process.THREAD_PRIORITY_DISPLAY);
     private final Handler handler;
     private final ImageReader[] readers = new ImageReader[2];
-    private final Image[] pending = new Image[2];
+    private final List<ArrayDeque<Image>> pending = List.of(new ArrayDeque<>(), new ArrayDeque<>());
     private final int[] received = new int[2];
     private CameraDevice device;
     private CameraCaptureSession session;
@@ -70,7 +72,8 @@ final class StereoCamera {
     private int count;
     private float hz;
 
-    StereoCamera(Context context, Listener listener) {
+    StereoCamera(Context context, Listener listener, boolean preferWide) {
+        this.preferWide = preferWide;
         this.listener = listener;
         manager = context.getSystemService(CameraManager.class);
         thread.start();
@@ -78,7 +81,7 @@ final class StereoCamera {
     }
 
     private String select() throws CameraAccessException {
-        Lens single = null;
+        Lens single = null, widest = null;
         Log.i(TAG, "advertised concurrent sets=" + manager.getConcurrentCameraIds());
         for (String id : manager.getCameraIdList()) {
             CameraCharacteristics logical = manager.getCameraCharacteristics(id);
@@ -86,6 +89,7 @@ final class StereoCamera {
                     logical.get(CameraCharacteristics.LENS_FACING))) continue;
             List<Lens> choices = new ArrayList<>();
             Lens rear = readLens(id, logical);
+            if (rear != null && (widest == null || rear.ratio() < widest.ratio())) widest = rear;
             if (rear != null && (single == null || Math.abs(rear.ratio() - .76) < Math.abs(single.ratio() - .76))) {
                 single = rear;
             }
@@ -108,7 +112,10 @@ final class StereoCamera {
             }
             return id;
         }
+        if (preferWide) single = widest;
         if (single == null) throw new IllegalStateException("背面カメラが使用できません");
+        Range<Integer>[] fps = manager.getCameraCharacteristics(single.id).get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (fps != null) for (Range<Integer> r : fps) if (r.getLower() == 30 && r.getUpper() == 30) frameRate = r;
         lenses = new Lens[]{single};
         return single.id;
     }
@@ -137,7 +144,7 @@ final class StereoCamera {
                         + " size=" + size);
                 for (int i = 0; i < lenses.length; i++) {
                     final int index = i;
-                    readers[i] = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 4);
+                    readers[i] = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 6);
                     readers[i].setOnImageAvailableListener(r -> onImage(index, r), handler);
                 }
                 manager.openCamera(id, callback, handler);
@@ -184,7 +191,8 @@ final class StereoCamera {
             if (closed) { s.close(); return; }
             session = s;
             try {
-                CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                CaptureRequest.Builder b = device.createCaptureRequest(
+                        android.os.Build.DEVICE.equals("bramble") ? CameraDevice.TEMPLATE_RECORD : CameraDevice.TEMPLATE_PREVIEW);
                 for (ImageReader r : readers) if (r != null) b.addTarget(r.getSurface());
                 b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
                 if (frameRate != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, frameRate);
@@ -222,41 +230,41 @@ final class StereoCamera {
     private void onImage(int i, ImageReader reader) {
         if (closed) return;
         try {
-            Image next = reader.acquireLatestImage();
+            Image next = reader.acquireNextImage();
             if (next == null) return;
             received[i]++;
-            discard(i);
-            pending[i] = next;
+            ArrayDeque<Image> incoming = pending.get(i);
+            incoming.addLast(next);
+            // The two physical streams can arrive in bursts even when their timestamps agree.
+            if (incoming.size() > 3) incoming.removeFirst().close();
             boolean mono = lenses.length == 1;
-            if (pending[0] == null || (!mono && pending[1] == null)) return;
-            long skew = mono ? 0 : pending[0].getTimestamp() - pending[1].getTimestamp();
-            if (Math.abs(skew) > SKEW_NS) {
-                discard(skew < 0 ? 0 : 1);
-                return;
-            }
-            lastPairMs = SystemClock.elapsedRealtime();
-            count++;
-            if (lastPairMs - rateStartMs >= 2000) {
-                hz = count * 1000f / (lastPairMs - rateStartMs);
-                Log.i(TAG, String.format(Locale.US, mono ? "mono=%.1f Hz main=%d" : "pairs=%.1f Hz main=%d wide=%d skew=%.2f ms",
-                        hz, received[0], received[1], skew / 1e6));
-                rateStartMs = lastPairMs;
-                count = 0;
-            }
-            try {
-                listener.pair(pending[0], pending[1], lenses, hz);
-            } finally {
-                discard(0);
-                discard(1);
+            ArrayDeque<Image> main = pending.get(0), wide = pending.get(1);
+            while (!main.isEmpty() && (mono || !wide.isEmpty())) {
+                long skew = mono ? 0 : main.getFirst().getTimestamp() - wide.getFirst().getTimestamp();
+                if (Math.abs(skew) > SKEW_NS) {
+                    (skew < 0 ? main : wide).removeFirst().close();
+                    continue;
+                }
+                try (Image a = main.removeFirst(); Image b = mono ? null : wide.removeFirst()) {
+                    deliver(a, b, skew, mono);
+                }
             }
         } catch (RuntimeException e) {
             fail("フレーム取得エラー", e);
         }
     }
 
-    private void discard(int i) {
-        if (pending[i] != null) pending[i].close();
-        pending[i] = null;
+    private void deliver(Image main, Image wide, long skew, boolean mono) {
+        lastPairMs = SystemClock.elapsedRealtime();
+        count++;
+        if (lastPairMs - rateStartMs >= 2000) {
+            hz = count * 1000f / (lastPairMs - rateStartMs);
+            Log.i(TAG, String.format(Locale.US, mono ? "mono=%.1f Hz main=%d" : "pairs=%.1f Hz main=%d wide=%d skew=%.2f ms",
+                    hz, received[0], received[1], skew / 1e6));
+            rateStartMs = lastPairMs;
+            count = 0;
+        }
+        listener.pair(main, wide, lenses, hz);
     }
 
     private void fail(String message, Exception e) {
@@ -273,7 +281,7 @@ final class StereoCamera {
             if (session != null) session.close();
             if (device != null) device.close();
             for (int i = 0; i < 2; i++) {
-                discard(i);
+                while (!pending.get(i).isEmpty()) pending.get(i).removeFirst().close();
                 if (readers[i] != null) readers[i].close();
             }
             // onOpened must be able to close a camera even after a fast onPause.

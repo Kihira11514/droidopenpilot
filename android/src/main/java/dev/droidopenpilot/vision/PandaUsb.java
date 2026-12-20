@@ -7,22 +7,28 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
+import android.os.SystemClock;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
 
-/** User-initiated USB identification. No interface claims, CAN endpoints, writes or resets. */
+/** User-initiated USB identification and optional receive-only Black Panda sampling. */
 final class PandaUsb {
     private static final String ACTION = "dev.droidopenpilot.vision.USB_PERMISSION";
     private final Activity activity;
     private final UsbManager usb;
     private UsbDevice pending;
+    private AlertDialog dialog;
     private boolean reading;
+    private volatile boolean closed;
 
     PandaUsb(Activity activity) {
         this.activity = activity;
@@ -43,7 +49,11 @@ final class PandaUsb {
         }
     };
 
-    void close() { activity.unregisterReceiver(permission); }
+    void close() {
+        closed = true;
+        activity.unregisterReceiver(permission);
+        if (dialog != null) dialog.dismiss();
+    }
 
     void inspect() {
         if (reading || pending != null) return;
@@ -73,6 +83,7 @@ final class PandaUsb {
         new Thread(() -> {
             UsbDeviceConnection connection = null;
             String result;
+            boolean canRead = false;
             try {
                 connection = usb.openDevice(device);
                 if (connection == null) throw new IOException("USB を開けません");
@@ -82,15 +93,17 @@ final class PandaUsb {
                 byte[] health = query(connection, 0xd2, 64);
                 result = describe(hw[0] & 255, new String(version, StandardCharsets.US_ASCII).trim(),
                         packets, health.length);
+                canRead = hw[0] == 3 && packets.length == 3 && packets[1] == 4;
             } catch (IOException | RuntimeException e) {
                 result = "USB 読み取りエラー  " + e.getMessage();
             } finally {
                 if (connection != null) connection.close();
             }
             String text = result;
+            boolean allowRead = canRead;
             activity.runOnUiThread(() -> {
                 reading = false;
-                show(text);
+                show(text, allowRead ? device : null);
             });
         }, "panda-read-only").start();
     }
@@ -115,13 +128,75 @@ final class PandaUsb {
         // Some legacy builds advertise health v11 but return 57 bytes instead of 55.
         // Deliberately report the response length without interpreting the payload.
         return hardware + "\nFW  " + firmware + "\n" + protocol + "\n状態応答  " + length
-                + " B（未解析）\n\nUSB 診断のみ。CAN の送受信・ファーム更新は行いません。";
+                + " B（未解析）\n\nCAN 送信・設定変更・ファーム更新は行いません。";
     }
 
-    private void show(String message) {
-        if (!activity.isFinishing() && !activity.isDestroyed()) {
-            new AlertDialog.Builder(activity).setTitle("Panda  /  USB 診断").setMessage(message)
-                    .setPositiveButton("閉じる", null).show();
+    private void sample(UsbDevice device) {
+        if (reading || closed) return;
+        reading = true;
+        dialog = new AlertDialog.Builder(activity).setTitle("CAN 受信中")
+                .setMessage("5 秒間の受信件数を確認しています").setCancelable(false).show();
+        new Thread(() -> {
+            String message;
+            try {
+                message = receive(device);
+            } catch (IOException | RuntimeException e) {
+                message = "受信エラー  " + e.getMessage();
+            }
+            String text = message;
+            activity.runOnUiThread(() -> {
+                reading = false;
+                if (closed) return;
+                dialog.dismiss();
+                show(text);
+            });
+        }, "panda-can-in").start();
+    }
+
+    private String receive(UsbDevice device) throws IOException {
+        UsbDeviceConnection connection = usb.openDevice(device);
+        if (connection == null) throw new IOException("Panda が切断されました");
+        try {
+            byte[] versions = query(connection, 0xdd, 8);
+            if (query(connection, 0xc1, 64)[0] != 3 || versions.length != 3 || versions[1] != 4) {
+                throw new IOException("Black Panda CAN v4 のみ対応しています");
+            }
+            for (int i = 0; i < device.getInterfaceCount(); i++) {
+                UsbInterface iface = device.getInterface(i);
+                if (iface.getId() != 0 || iface.getAlternateSetting() != 0) continue;
+                for (int j = 0; j < iface.getEndpointCount(); j++) {
+                    UsbEndpoint ep = iface.getEndpoint(j);
+                    if (ep.getAddress() != 0x81 || ep.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+                    if (!connection.claimInterface(iface, false)) throw new IOException("USB が使用中です");
+                    try {
+                        PandaCan can = new PandaCan();
+                        byte[] input = new byte[16384];
+                        long end = SystemClock.elapsedRealtime() + 5000;
+                        while (!closed && SystemClock.elapsedRealtime() < end) {
+                            int n = connection.bulkTransfer(ep, input, input.length, 200);
+                            if (n < 0) throw new IOException("USB 応答なし。接続を確認してください");
+                            if (n == 0) SystemClock.sleep(10);
+                            else can.accept(input, n);
+                        }
+                        return can.summary();
+                    } finally {
+                        connection.releaseInterface(iface);
+                    }
+                }
+            }
+            throw new IOException("CAN 受信ポートが見つかりません");
+        } finally {
+            connection.close();
         }
+    }
+
+    private void show(String message) { show(message, null); }
+
+    private void show(String message, UsbDevice device) {
+        if (closed || activity.isFinishing() || activity.isDestroyed()) return;
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("Panda  /  USB 診断")
+                .setMessage(message).setPositiveButton("閉じる", null);
+        if (device != null) builder.setNeutralButton("CAN を5秒受信", (dialog, which) -> sample(device));
+        dialog = builder.show();
     }
 }

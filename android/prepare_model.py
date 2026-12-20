@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["onnx==1.19.1", "numpy==2.2.6", "protobuf==6.33.5"]
+# dependencies = ["onnx==1.19.1", "numpy==2.2.6", "protobuf==6.33.5", "tflite==2.18.0", "flatbuffers==25.12.19"]
 # ///
 """Stage the exact upstream neural network supported by the Android decoder."""
 from hashlib import sha256
@@ -10,6 +10,7 @@ from urllib.request import urlopen
 
 import onnx
 from onnx import TensorProto as T
+from encoder import split
 
 HERE = Path(__file__).resolve().parent
 NAME = 'driving_supercombo.onnx'
@@ -68,6 +69,7 @@ def main():
   model = promote(onnx.load(ORIGINAL))
   TARGET.parent.mkdir(parents=True, exist_ok=True)
   onnx.save(model, TARGET)
+  split(onnx.load(ORIGINAL), model, TARGET.parent)
 
 
 if __name__ == '__main__':

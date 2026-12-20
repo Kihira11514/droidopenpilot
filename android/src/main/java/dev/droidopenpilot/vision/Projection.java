@@ -5,9 +5,9 @@ import java.nio.ByteBuffer;
 /** Camera2 YUV_420_888 to the paired MEDMODEL / SBIGMODEL frame in modeld. */
 final class Projection {
     static final int W = 512, H = 256, PLANE = W * H / 4, FRAME = PLANE * 6;
-    final float focal, cy;
+    private final double focal, cy;
     private final int width, height;
-    private final float scale, horizon;
+    private final double focalPixels, horizon, cp, sp, c, s;
     private final int[][] offsets = {new int[4 * PLANE], new int[PLANE], new int[PLANE]};
     private final int[] rows = new int[3], pixels = new int[3];
     private final byte[][] raw = new byte[3][];
@@ -17,23 +17,34 @@ final class Projection {
     }
 
     Projection(boolean wide, int width, int height, float focalPixels, float horizon) {
-        this.horizon = horizon;
-        focal = wide ? 455f : 910f;
-        cy = wide ? 151.8f : 47.6f;
-        this.width = width;
-        this.height = height;
-        scale = focalPixels / focal;
+        this(wide, width, height, focalPixels, horizon, 0, 0);
     }
 
-    // Equivalent to compile_warp.py with a centered principal point, zero extrinsics
-    // and nearest-neighbor clipping. Chroma uses half-resolution coordinates.
+    Projection(boolean wide, int width, int height, double focalPixels, double horizon, double yaw, double pitch) {
+        this.horizon = horizon;
+        this.focalPixels = focalPixels;
+        c = Math.cos(yaw);
+        s = Math.sin(yaw);
+        cp = Math.cos(pitch);
+        sp = Math.sin(pitch);
+        focal = wide ? 455f : 910f;
+        cy = wide ? 151.8 : 47.6;
+        this.width = width;
+        this.height = height;
+    }
+
+    // Project each ray through the estimated pitch and yaw. Chroma uses half resolution.
     private void map(int plane, int rowStride, int pixelStride) {
         int step = plane == 0 ? 1 : 2;
         int[] table = offsets[plane];
         for (int y = 0; y < H / step; y++) {
-            int sy = sample(y, cy / step, height / step, horizon);
+            double ry = (y * step - cy) / focal;
+            double z = cp - sp * ry;
             for (int x = 0; x < W / step; x++) {
-                int sx = sample(x, W / (2f * step), width / step, .5f);
+                double rx = (x * step - 256.) / focal;
+                double depth = c * z - s * rx;
+                int sx = sample((width * .5 + focalPixels * (c * rx + s * z) / depth) / step, width / step);
+                int sy = sample((height * horizon + focalPixels * (cp * ry + sp) / depth) / step, height / step);
                 int i = plane == 0 ? ((x % 2) * 2 + y % 2) * PLANE + (y / 2) * (W / 2) + x / 2
                                    : y * (W / 2) + x;
                 table[i] = sy * rowStride + sx * pixelStride;
@@ -43,14 +54,19 @@ final class Projection {
         pixels[plane] = pixelStride;
     }
 
-    private int sample(int pos, float center, int size, float origin) {
-        int i = (int) Math.rint((pos - center) * scale + size * origin);
+    private static int sample(double value, int size) {
+        int i = (int) Math.rint(value);
         return Math.max(0, Math.min(size - 1, i));
     }
 
     void pack(int plane, ByteBuffer source, int rowStride, int pixelStride, byte[] dest, int base) {
         if (rowStride != rows[plane] || pixelStride != pixels[plane]) map(plane, rowStride, pixelStride);
         int length = source.remaining();
+        int start = base + (plane == 0 ? 0 : (plane + 3) * PLANE);
+        if (source.isDirect()) {
+            Pixels.gather(source, source.position(), length, offsets[plane], dest, start);
+            return;
+        }
         if (raw[plane] == null || raw[plane].length < length) raw[plane] = new byte[length];
         if (length < offsets[plane][offsets[plane].length - 1] + 1) {
             throw new IllegalArgumentException("Truncated YUV plane");
@@ -58,7 +74,6 @@ final class Projection {
         byte[] input = raw[plane];
         source.get(input, 0, length);
         int[] index = offsets[plane];
-        int start = base + (plane == 0 ? 0 : (plane + 3) * PLANE);
         for (int i = 0; i < index.length; i++) dest[start + i] = input[index[i]];
     }
 
