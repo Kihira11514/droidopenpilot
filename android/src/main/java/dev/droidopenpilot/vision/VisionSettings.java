@@ -112,7 +112,7 @@ final class VisionSettings {
                         .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY,true),OPEN_LOG);
             } catch (ActivityNotFoundException e) { logSummaryMessage("ファイル選択を開けません"); }
         });
-        logSummary=note("can0 のログを端末内で集計します。最大32 MiB。MEB 2024 の ESC_51 は CAN FD の記録で確認できます。車両固有の検査符号は未検証です。校正には使いません。");
+        logSummary=note("can0 のログを端末内で集計します。最大32 MiB。CAN FD 記録の四輪速は MEB と MQB Evo が48バイト、MEB 2024 は64バイトです。MQB Evo の車種適合と車両固有の検査符号は未検証です。校正には使いません。");
         logSummary.setId(R.id.can_summary);
         section("表示");
         flag("lanes","車線  •  白",true);

@@ -3,8 +3,8 @@ package dev.droidopenpilot.vision;
 /** Receive-only telemetry. All timestamps use elapsedRealtimeNanos, never wall time. */
 final class Signals {
     enum Profile {
-        NONE("車速信号なし"), MQB("VW MQB"), EVO("VW MQB Evo"), MEB("VW MEB（ESP_21）"),
-        MEB24("VW MEB 2024（黒Panda は ESP_21 のみ）"),
+        NONE("車速信号なし"), MQB("VW MQB"), EVO("VW MQB Evo"), MEB("VW MEB（ID.4 2021〜23）"),
+        MEB24("VW MEB 2024（ID.4 2024〜25）"),
         MLB("VW MLB"), PQ("VW PQ"),
         BMW("BMW E9x / E8x · opendbc"), BMW_FORK("BMW E82 / E90 · BMW-E8x-E9x fork"), TOYOTA("Toyota 2017"), HONDA("Honda 共通"), SUBARU("Subaru Global"), HYUNDAI("Hyundai Classic");
         final String name;

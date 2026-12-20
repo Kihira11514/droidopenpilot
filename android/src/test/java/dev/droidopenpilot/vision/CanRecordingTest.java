@@ -48,6 +48,43 @@ public class CanRecordingTest {
         assertThrows(IOException.class,()->read(log,Signals.Profile.NONE));
     }
 
+    @Test public void mebGenerationsAndShortFdAreRestrictedToOfflineRecords() throws Exception {
+        String prefix="(1.000000) can0 ";
+        String fd48=prefix+"0FC##4"+FD.substring(0,96);
+        String fd64=prefix+"0FC##4"+FD;
+        var first=read(fd48,Signals.Profile.MEB);
+        assertEquals(1,first.wheels());
+        assertEquals(36,first.maxKph(),1e-8);
+        assertEquals(0,read(fd64,Signals.Profile.MEB).speeds());
+        assertEquals(0,read(fd48,Signals.Profile.MEB24).speeds());
+        assertEquals(0,read(fd48,Signals.Profile.MQB).speeds());
+        String shortFd=prefix+"0FD##400000000100E0000\n"+prefix+"086##40000642000000000";
+        for (Signals.Profile p:new Signals.Profile[]{Signals.Profile.MEB,Signals.Profile.MEB24}) {
+            var pair=read(shortFd,p);
+            assertEquals(36,pair.minKph(),1e-8);
+            assertEquals(-8.43,pair.maxAngle(),1e-8);
+            assertEquals(0,pair.wheels());
+        }
+        assertEquals(0,read(shortFd,Signals.Profile.MQB).angles());
+        assertEquals(0,read(fd48.replaceFirst("C012","0000"),Signals.Profile.MEB).wheels());
+    }
+
+    @Test public void evoAndMebSeparateSteeringScalesAndFrameSizes() throws Exception {
+        String prefix="(1.000000) can0 ";
+        String wheels=prefix+"0FC##4"+FD.substring(0,96);
+        String angle=prefix+"086##40000642000000000";
+        var evo=read(wheels+"\n"+angle,Signals.Profile.EVO);
+        assertEquals(1,evo.wheels());
+        assertEquals(36,evo.maxKph(),1e-8);
+        assertEquals(-10,evo.minAngle(),1e-8);
+        assertEquals(-8.43,read(angle,Signals.Profile.MEB).minAngle(),1e-8);
+        assertEquals(0,read(prefix+"0FC##4"+FD,Signals.Profile.EVO).wheels());
+        assertEquals(0,read(prefix+"0FD##400000000100E0000",Signals.Profile.EVO).speeds());
+        String esp19=prefix+"0B2##4C012C012C012C012";
+        assertEquals(36,read(esp19,Signals.Profile.EVO).maxKph(),1e-8);
+        assertEquals(0,read(esp19,Signals.Profile.MEB).speeds());
+    }
+
     @Test public void bmwForkSignsAndFlags() throws Exception {
         String sample="(0.000000) can0 0C4#9CFF0000000000\n(0.001000) can0 1A0#F411000000CE0F00\n";
         var bmw=read(sample,Signals.Profile.BMW_FORK);

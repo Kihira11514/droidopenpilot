@@ -23,7 +23,7 @@ final class CanRecording {
         String describe() {
             String speed=speeds==0 ? "車速なし" : String.format(Locale.US,"車速 %.1f 〜 %.1f km/h（%d件）",minKph,maxKph,speeds);
             String angle=angles==0 ? "操舵角なし" : String.format(Locale.US,"操舵角 %+.1f 〜 %+.1f°（%d件）",minAngle,maxAngle,angles);
-            return String.format(Locale.US,"can0  %d件  除外 %d件\n%s\n%s\nESC_51 四輪速 %d件  •  記録の解析のみ",
+            return String.format(Locale.US,"can0  %d件  除外 %d件\n%s\n%s\nCAN FD 四輪速 %d件  •  記録の解析のみ",
                     frames,skipped,speed,angle,wheels);
         }
     }
@@ -117,9 +117,15 @@ final class CanRecording {
         skipped--;
         frames++;
         last=t;
-        if (fd) {
-            // vw_meb_2024.dbc ESC_51, Intel unsigned words at bits 64,80,96,112.
-            if (profile!=Signals.Profile.MEB24 || id!=252 || length!=64) return;
+        if (fd && id==252) {
+            // MEB ESC_51 and MQB Evo ESP_NEW_1 place the four little-endian
+            // wheel speeds at the same offsets. Do not infer a platform from ID 252.
+            int expectedLength=switch (profile) {
+                case MEB, EVO -> 48;
+                case MEB24 -> 64;
+                default -> -1;
+            };
+            if (length!=expectedLength) return;
             double sum=0,min=Double.POSITIVE_INFINITY,max=0;
             for (int p=8;p<16;p+=2) {
                 double kph=((payload[p]&255) | (payload[p+1]&255)<<8)*.0075;
@@ -132,6 +138,15 @@ final class CanRecording {
             recordSpeed(sum/4);
             wheelSamples++;
         } else {
+            // A short FD recording does not imply Classic CAN on the wire.
+            if (fd) {
+                boolean known=switch (profile) {
+                    case MEB, MEB24 -> id==253 || id==134;
+                    case EVO -> id==178 || id==134;
+                    default -> false;
+                };
+                if (length!=8 || !known) return;
+            }
             // A timestamp may repeat in a microsecond-resolution file. Count only new samples.
             signals.can.clear();
             signals.steering.clear();

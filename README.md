@@ -6,7 +6,7 @@ Flowpilot の発想を引き継ぎ、スマートフォンのカメラや録画�
 
 ### APK の使い方
 
-Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインストールします。0.5.1 は 8 種類のモデルを同梱し、同じ重みの配布元を含めて 12 項目から選べます。実行時の root、Termux、ネット接続は不要です。アプリはカメラ映像や位置情報を保存・送信しません。
+Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインストールします。0.5.2 は 8 種類のモデルを同梱し、同じ重みの配布元を含めて 12 項目から選べます。実行時の root、Termux、ネット接続は不要です。アプリはカメラ映像や位置情報を保存・送信しません。
 
 1. 横向きでアプリを開き、ライブ撮影にはカメラの使用を許可します。小画面をタップすると表示が入れ替わります。「停止」やバックグラウンドへの移行で撮影と推論が止まります。
 2. 「動画」から回転情報のない横長の動画を選びます。H.264 の MP4 で動作を確認しています。動画は単眼として扱い、音声は使いません。「設定」の「録画の入力画角」で投影条件を選びます。元の画角での表示をオフにするとモデルに渡した全景を確認できます。一時停止、再開、先頭からの再解析ができます。「カメラ」でライブに戻ります。
@@ -49,8 +49,17 @@ Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインスト�
 - BMW E82 / E90 は [BMW-E8x-E9x](https://github.com/BMW-E8x-E9x/openpilot/tree/51113899d1fbe5803b2836552c55dd318a220b1c) 由来の車速・操舵角・ヨーレート用の受信形式も選べます。opendbc の BMW 定義とは信号の位置と係数が異なります。
 - VW では [App-Connect](https://www.volkswagen.co.jp/ja/connectivity/app-connect.html) と車台の通信規格を分けて確認します。[CarConnection](https://developer.android.com/reference/androidx/car/app/connection/CarConnection) で Android Auto の投影接続と Android Automotive OS を区別します。認識画面はスマートフォン側に表示します。[Android Auto の対応カテゴリ](https://developer.android.com/training/cars) に車線認識画面は含まれず、純正ディスプレイへの直接表示は未対応です。外部画面オプションは Android が公開する保護されたプレゼンテーション用画面で、CAN による停車確認中のみ診断値を表示します。
 - USB ホスト対応スマートフォンに Black Panda を OTG で接続し「Panda」から USB アクセスを許可します。機種・ファームウェア・パケット版・状態応答長を読み取ります。ハードウェア 3、CAN v4 で「CAN 受信開始」を選ぶと受信を続けます。「受信停止」や画面を離れる操作で停止します。USB パケットのチェックサムを検査し、送信のエコーや拒否フレームを除外します。送信、設定の書き換え、ファーム更新は行いません。
-- Black Panda は旧型です。MEB の `ESP_21` が通常 CAN に届く場合に車速を表示できます。MEB 2024 の 64 バイトの `ESC_51` など CAN FD は受信できません。車両への OTG 接続と実車信号は未検証です。
-- 「CAN 記録を調べる」で、選んだ受信形式に合わせて ASCII の `candump -L` 記録（`can0`、32 MiB まで）をオフラインで集計します。VW MEB 2024 では記録に含まれる CAN FD の `ESC_51` の四輪速も確認できます。記録の値はライブ校正や外部画面の停車判定に入りません。
+- [Black Panda](https://github.com/commaai/panda/blob/6ec0c80754cffab078001c4b73b313abbaf38629/board/boards/black.h#L191) は Classic CAN 専用です。8 バイトの信号でも CAN FD で届く場合があります。CAN パケット版 4 は Panda とホスト間の形式です。車両の CAN FD 対応を表しません。車両経由の実機受信は未検証です。
+- 「CAN 記録を調べる」で、選んだ受信形式に合わせて ASCII の `candump -L` 記録（`can0`、32 MiB まで）をオフラインで集計します。記録の値はライブ校正や外部画面の停車判定に入りません。
+
+| 受信形式 | 8 バイトの車速と操舵角 | CAN FD の四輪速（記録のみ） |
+| --- | --- | --- |
+| MEB（ID.4 2021〜23） | ESP_21、LWI_01 | ESC_51、48 バイト |
+| MEB 2024（ID.4 2024〜25） | ESP_21、LWI_01 | ESC_51、64 バイト |
+| MQB Evo | ESP_19、LWI_01 | ESP_NEW_1、48 バイト |
+
+ID.4 の年式区分は [opendbc の車両定義](https://github.com/commaai/opendbc/blob/66b4002800e30b0ca28f91f73e7dd872da147c76/opendbc/car/volkswagen/values.py) に基づきます。同じ CAN ID でも MEB と MQB Evo は操舵角の係数が異なります。MQB Evo は [DBC](https://github.com/commaai/opendbc/blob/66b4002800e30b0ca28f91f73e7dd872da147c76/opendbc/dbc/vw_mqbevo.dbc) に沿った解析用です。Golf 8・8.5、Passat B9 の車種適合は未確認です。Golf 7、Passat B8、Passat NMS の記録はそれぞれの世代にのみ使用します。
+
 - 操舵はアプリ内の単軌モデルでシミュレーションします。対応モデルの横加速度と車速から曲率を求め、旧モデル・dragonpilot・StarPilot は予測進路を使います。ホイールベースの初期値 2.7 m と仮の前輪角速度上限 25°/s は試験用です。模擬前輪角と CAN から受けるハンドル角は別の値です。制御指令を生成・送信する機能はありません。
 
 #### Black Panda の 10 秒テスト
@@ -61,6 +70,14 @@ Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインスト�
 4. 車速や操舵角の候補を数えるときは、信号源に合う受信形式を「設定」で適用し、同じテストを繰り返します。候補はバス 0 の標準 ID の Classic CAN から集計します。テスト中の値はライブの校正・停車判定には使用しません。
 
 アプリの専用キャッシュには直近の診断日時と集計またはエラーだけを残します。Panda を外して「Panda」を押すと前回の結果を確認できます。Android によるキャッシュ消去後は表示されません。USB で PC に戻してから開発版の結果を読む場合は `adb -s "$SERIAL" shell run-as dev.droidopenpilot.vision cat cache/panda-check.txt` を使えます。接続中も PC で確認したい場合だけ、同じ信頼できる Wi-Fi で Android のワイヤレスデバッグをペア設定します。試験後はオフにします。
+
+#### 実車を使わない受信ベンチ
+
+USB ホストは Panda 1 台につき 1 台です。Black Panda の物理入力を確認する場合、車両から完全に切り離した Classic CAN バスに独立した信号源を用意します。PC 側に 2 チャネルの USB-CAN を使うと、一方を信号源、もう一方を正常受信時に ACK を返すノードにできます。受信専用の Panda が ACK を返すとは限りません。ACK は CAN フレームの受信確認です。
+
+- 機器に合うブレークアウト、短いツイストペア、信号基準線、バス両端の 120 Ω 終端を用意します。内蔵終端を含めて 2 個とし、電源を切って CAN H–L 間が約 60 Ω であることを確認します。コネクタと給電条件は機器の資料で確認してください。
+- 各機器の通信速度を合わせ、Classic CAN のみのテスト信号で確認します。1 台の Black Panda を OTG でスマートフォンに順に接続します。2 台で同時に物理受信を試す場合は、受信機がもう 1 台必要です。
+- CAN FD の受信には FD 対応の受信機とアプリ側の対応が必要です。現状の USB 受信は Black Panda のみで、FD は記録の解析に限ります。
 
 ### ビルドとテスト
 
@@ -97,6 +114,14 @@ adb -s "$SERIAL" shell -T run-as "$pkg" dd of=cache/sample.values bs=65536 < sam
 adb -s "$SERIAL" shell am instrument -w -e class "$pkg.CanTraceTest" \
   -e canTrace sample -e canProfile MQB "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
 ```
+
+同じ記録を使って [Panda の受信処理を模擬する](android/replay_panda_rx.py) 場合は、上のテスト APK を入れてから次を実行します。入力は VW の車速・操舵角だけを抜き出した Classic CAN の `sample.log` と同名の `sample.values` です。形式は `MQB`、`EVO`、`PQ`、`MEB`、`MEB24` から選びます。
+
+```sh
+python3 replay_panda_rx.py MQB sample.log "$SERIAL_A" "$SERIAL_B"
+```
+
+PC で Panda v4 の受信パケットを組み立て、記録の時刻に合わせて ADB で各テストへ送ります。`--fast` で待ち時間を省略できます。端末側は分割した入力を `PandaCan` に渡し、`Signals` の各値を正解値と比較します。USB 機器や車両への出力はありません。ADB やファイルのバッファリングがあるため、実機の CAN 通信遅延は測れません。
 
 arm64 の開発機では Android 端末を使わずに Rust の処理を確認できます。上と同じく `android/` で実行します。
 
