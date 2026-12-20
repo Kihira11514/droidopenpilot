@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application' version '8.8.0'
+}
+
+android {
+    namespace 'dev.droidopenpilot.vision'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.droidopenpilot.vision'
+        minSdk 30
+        targetSdk 35
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        versionCode 1
+        versionName '0.1.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    androidResources { noCompress += 'onnx' }
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('model')
+}
+
+dependencies {
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
+
+def prepareModel = tasks.register('prepareModel', Exec) {
+    inputs.files('prepare_model.py', '../openpilot/selfdrive/modeld/models/driving_supercombo.onnx')
+    outputs.file(layout.buildDirectory.file('model/driving_supercombo.onnx'))
+    commandLine 'uv', 'run', '--no-project', '--script', 'prepare_model.py'
+}
+tasks.named('preBuild').configure { dependsOn prepareModel }

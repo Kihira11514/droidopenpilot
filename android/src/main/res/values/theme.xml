@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Vision" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#080F14</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#71F0CA</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>
