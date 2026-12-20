@@ -1,13 +1,14 @@
 package dev.droidopenpilot.vision;
 
 import android.os.SystemClock;
+import android.os.Build;
 import android.view.View;
 import androidx.test.core.app.ActivityScenario;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
-/** On-device test only. Requires CAMERA permission and two exposed rear cameras. */
+/** On-device test only. Requires CAMERA permission and at least one rear camera. */
 public class LiveCameraTest {
     private void awaitLens(ActivityScenario<VisionActivity> scene, String label) {
         long deadline = SystemClock.elapsedRealtime() + 12000;
@@ -22,15 +23,18 @@ public class LiveCameraTest {
     }
 
     @Test public void bothInputsSwapAndRestart() {
+        boolean mono = Build.MODEL.equals("M07");
+        String large = mono ? "全景側・単眼" : "超広角";
+        String smallLabel = mono ? "中央・単眼" : "メイン";
         try (ActivityScenario<VisionActivity> scene = ActivityScenario.launch(VisionActivity.class)) {
-            awaitLens(scene, "超広角");
+            awaitLens(scene, large);
             scene.onActivity(a -> {
                 View small = a.findViewById(R.id.small_view);
                 assertTrue(small.isShown() && small.getWidth() > 0 && small.getHeight() > 0);
-                assertEquals("メインを大きく表示", small.getContentDescription());
+                assertEquals(smallLabel + "を大きく表示", small.getContentDescription());
                 assertTrue(small.performClick());
             });
-            awaitLens(scene, "メイン");
+            awaitLens(scene, smallLabel);
             scene.onActivity(a -> {
                 View button = a.findViewById(R.id.toggle);
                 assertTrue(button.performClick());
@@ -38,9 +42,9 @@ public class LiveCameraTest {
                 assertNull(a.findViewById(R.id.small_view).getContentDescription());
                 assertTrue(button.performClick());
             });
-            awaitLens(scene, "メイン");
+            awaitLens(scene, smallLabel);
             scene.recreate();
-            awaitLens(scene, "超広角");
+            awaitLens(scene, large);
         }
     }
 }

@@ -12,6 +12,7 @@ final class RoadView extends View {
     private final RectF rect = new RectF();
     private float[] output;
     private boolean wide, overlay;
+    private String label;
     private final float dp;
 
     RoadView(Context context) {
@@ -20,10 +21,11 @@ final class RoadView extends View {
         setClipToOutline(true);
     }
 
-    void update(int[] rgb, boolean wide, float[] output, boolean overlay) {
+    void update(int[] rgb, boolean wide, float[] output, boolean overlay, boolean mono) {
         bitmap.setPixels(rgb, 0, Projection.W, 0, 0, Projection.W, Projection.H);
         if (this.output == null || this.wide != wide) {
-            String lens = wide ? "超広角" : "メイン";
+            String lens = mono ? (wide ? "全景側・単眼" : "中央・単眼") : (wide ? "超広角" : "メイン");
+            label = lens;
             setContentDescription(overlay ? lens : lens + "を大きく表示");
         }
         this.wide = wide;
@@ -55,12 +57,11 @@ final class RoadView extends View {
         if (overlay) {
             for (int i = 0; i < 4; i++) {
                 float p = (float) (1 / (1 + Math.exp(-output[529 + i * 2])));
-                if (p > .45f) drawLine(canvas, i * 66, false, Color.argb((int)(p * 235), 255, 255, 255));
+                if (p >= .50f) drawLine(canvas, i * 66, false, Color.argb((int)(p * 235), 255, 255, 255));
             }
             drawLine(canvas, 917, true, 0xff74ffcc);
         }
         canvas.restore();
-        String label = wide ? "超広角" : "メイン";
         float x = Math.max(0, (w - scale * Projection.W) / 2) + 8 * dp;
         float y = Math.max(0, (h - scale * Projection.H) / 2) + 8 * dp;
         paint.setTextSize(11 * dp);

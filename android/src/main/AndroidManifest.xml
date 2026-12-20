@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
+    <permission android:name="dev.droidopenpilot.vision.USB_RESULT" android:protectionLevel="signature" />
+    <uses-permission android:name="dev.droidopenpilot.vision.USB_RESULT" />
     <uses-feature android:name="android.hardware.camera" android:required="true" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <application android:allowBackup="false" android:label="Droidpilot" android:icon="@drawable/launcher"
         android:theme="@style/Theme.Vision" android:supportsRtl="true">
         <activity android:name=".VisionActivity" android:exported="true"

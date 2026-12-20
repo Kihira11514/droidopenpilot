@@ -78,21 +78,20 @@ final class StereoCamera {
     }
 
     private String select() throws CameraAccessException {
+        Lens single = null;
+        Log.i(TAG, "advertised concurrent sets=" + manager.getConcurrentCameraIds());
         for (String id : manager.getCameraIdList()) {
             CameraCharacteristics logical = manager.getCameraCharacteristics(id);
             if (!Integer.valueOf(CameraCharacteristics.LENS_FACING_BACK).equals(
                     logical.get(CameraCharacteristics.LENS_FACING))) continue;
             List<Lens> choices = new ArrayList<>();
+            Lens rear = readLens(id, logical);
+            if (rear != null && (single == null || Math.abs(rear.ratio() - .76) < Math.abs(single.ratio() - .76))) {
+                single = rear;
+            }
             for (String physical : logical.getPhysicalCameraIds()) {
-                CameraCharacteristics c = manager.getCameraCharacteristics(physical);
-                float[] mm = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-                SizeF sensor = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
-                StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-                Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.YUV_420_888);
-                if (mm != null && mm.length > 0 && sensor != null && sizes != null
-                        && Integer.valueOf(90).equals(c.get(CameraCharacteristics.SENSOR_ORIENTATION))) {
-                    choices.add(new Lens(physical, mm[0], sensor, sizes));
-                }
+                Lens lens = readLens(physical, manager.getCameraCharacteristics(physical));
+                if (lens != null) choices.add(lens);
             }
             if (choices.size() < 2) continue;
             // Main ~ 70 degrees horizontally. Compare fields of view, not focal lengths in mm.
@@ -109,7 +108,19 @@ final class StereoCamera {
             }
             return id;
         }
-        throw new IllegalStateException("背面のメイン＋超広角を同時に使用できません");
+        if (single == null) throw new IllegalStateException("背面カメラが使用できません");
+        lenses = new Lens[]{single};
+        return single.id;
+    }
+
+    private static Lens readLens(String id, CameraCharacteristics c) {
+        float[] mm = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        SizeF sensor = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.YUV_420_888);
+        if (mm == null || mm.length == 0 || sensor == null || sizes == null
+                || !Integer.valueOf(90).equals(c.get(CameraCharacteristics.SENSOR_ORIENTATION))) return null;
+        return new Lens(id, mm[0], sensor, sizes);
     }
 
     @SuppressLint("MissingPermission") // Requested in the activity before start.
@@ -119,11 +130,12 @@ final class StereoCamera {
             try {
                 String id = select();
                 Size size = List.of(new Size(1280,720), new Size(960,720), new Size(640,480))
-                        .stream().filter(s -> lenses[0].sizes.contains(s) && lenses[1].sizes.contains(s))
+                        .stream().filter(s -> lenses[0].sizes.contains(s) && (lenses.length == 1 || lenses[1].sizes.contains(s)))
                         .findFirst().orElseThrow(() -> new IllegalStateException("共通のYUV解像度がありません"));
                 Log.i(TAG, "logical=" + id + " main=" + lenses[0].id + "/" + lenses[0].mm
-                        + " wide=" + lenses[1].id + "/" + lenses[1].mm + " size=" + size);
-                for (int i = 0; i < 2; i++) {
+                        + (lenses.length == 1 ? " mono" : " wide=" + lenses[1].id + "/" + lenses[1].mm)
+                        + " size=" + size);
+                for (int i = 0; i < lenses.length; i++) {
                     final int index = i;
                     readers[i] = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 4);
                     readers[i].setOnImageAvailableListener(r -> onImage(index, r), handler);
@@ -145,9 +157,9 @@ final class StereoCamera {
             device = d;
             try {
                 List<OutputConfiguration> configs = new ArrayList<>();
-                for (int i = 0; i < 2; i++) {
+                for (int i = 0; i < lenses.length; i++) {
                     OutputConfiguration output = new OutputConfiguration(readers[i].getSurface());
-                    output.setPhysicalCameraId(lenses[i].id);
+                    if (lenses.length == 2) output.setPhysicalCameraId(lenses[i].id);
                     configs.add(output);
                 }
                 device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
@@ -173,7 +185,7 @@ final class StereoCamera {
             session = s;
             try {
                 CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                for (ImageReader r : readers) b.addTarget(r.getSurface());
+                for (ImageReader r : readers) if (r != null) b.addTarget(r.getSurface());
                 b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
                 if (frameRate != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, frameRate);
                 Log.i(TAG, "requested zoom=" + zoom + " fps=" + frameRate);
@@ -215,8 +227,9 @@ final class StereoCamera {
             received[i]++;
             discard(i);
             pending[i] = next;
-            if (pending[0] == null || pending[1] == null) return;
-            long skew = pending[0].getTimestamp() - pending[1].getTimestamp();
+            boolean mono = lenses.length == 1;
+            if (pending[0] == null || (!mono && pending[1] == null)) return;
+            long skew = mono ? 0 : pending[0].getTimestamp() - pending[1].getTimestamp();
             if (Math.abs(skew) > SKEW_NS) {
                 discard(skew < 0 ? 0 : 1);
                 return;
@@ -225,7 +238,7 @@ final class StereoCamera {
             count++;
             if (lastPairMs - rateStartMs >= 2000) {
                 hz = count * 1000f / (lastPairMs - rateStartMs);
-                Log.i(TAG, String.format(Locale.US, "pairs=%.1f Hz main=%d wide=%d skew=%.2f ms",
+                Log.i(TAG, String.format(Locale.US, mono ? "mono=%.1f Hz main=%d" : "pairs=%.1f Hz main=%d wide=%d skew=%.2f ms",
                         hz, received[0], received[1], skew / 1e6));
                 rateStartMs = lastPairMs;
                 count = 0;

@@ -1,0 +1,46 @@
+package dev.droidopenpilot.vision;
+
+import android.content.Context;
+import android.net.Uri;
+import android.util.Log;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
+import org.junit.Test;
+import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
+
+/** Optional fixture: adb shell -T run-as dev.droidopenpilot.vision ... into cache/, then pass -e clip NAME. */
+public class ReplayTest {
+    @Test public void decodeAndPredict() throws Exception {
+        String name = InstrumentationRegistry.getArguments().getString("clip", "");
+        assumeTrue(!name.isEmpty());
+        assertTrue(name.matches("[A-Za-z0-9_-]+"));
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File input = new File(context.getCacheDir(), name + ".mp4");
+        assertTrue(input.isFile());
+        FramePacker packer = new FramePacker();
+        File result = new File(context.getCacheDir(), name + ".csv");
+        long[] last = {-1, 0};
+        try (Supercombo model = new Supercombo(context.getAssets());
+             BufferedWriter writer = new BufferedWriter(new FileWriter(result))) {
+            writer.write("pts_us,left_logit,right_logit,plan_x9,plan_y9\n");
+            VideoFrames.read(context, Uri.fromFile(input), () -> true, (image, time, duration) -> {
+                assertTrue(time > last[0]);
+                last[0] = time;
+                last[1]++;
+                packer.video(image);
+                float[] y = model.predict(packer.bytes);
+                assertEquals(2580, y.length);
+                writer.write(time + "," + y[531] + "," + y[533] + "," + y[1052] + "," + y[1053] + "\n");
+                if (last[1] % 100 == 0) {
+                    writer.flush();
+                    Log.i("DroidpilotTest", "video samples=" + last[1] + " timeUs=" + time);
+                }
+            });
+        }
+        assertTrue(last[1] > 1);
+        Log.i("DroidpilotTest", "completed samples=" + last[1] + " timeUs=" + last[0]);
+    }
+}

@@ -3,6 +3,9 @@ package dev.droidopenpilot.vision;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.content.Intent;
+import android.net.Uri;
+import android.util.Log;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -15,7 +18,10 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
     private static final int WHITE = 0xfff1f7f8, MINT = 0xff71f0ca, MUTED = 0xffadbbc3;
     private static final int FILL = -1;
     private RoadView primary, secondary;
-    private TextView state, message, model, camera, timing, skew;
+    private TextView state, message, model, camera, timing, skew, cameraTitle, skewTitle, scores;
+    private PandaUsb panda;
+    private Uri video;
+    private boolean filePaused, ended;
     private Button toggle;
     private VisionEngine engine;
     private boolean resumed, paused, requested, wideFirst = true;
@@ -24,6 +30,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         super.onCreate(saved);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setDecorFitsSystemWindows(false);
+        panda = new PandaUsb(this);
         buildUi();
         WindowInsetsController controller = getWindow().getInsetsController();
         if (controller != null) {
@@ -57,9 +64,28 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         return r;
     }
 
+    private Button action(String title) {
+        Button button = new Button(this);
+        button.setText(title);
+        button.setAllCaps(false);
+        button.setTextColor(WHITE);
+        button.setTextSize(13);
+        button.setMinimumWidth(0);
+        button.setMinWidth(0);
+        button.setPadding(dp(12), 0, dp(12), 0);
+        button.setBackground(panel(0xff19303b));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(38));
+        params.leftMargin = dp(8);
+        button.setLayoutParams(params);
+        return button;
+    }
+
     private TextView metric(LinearLayout parent, String name) {
         LinearLayout r = row();
-        r.addView(label(name, 12, MUTED, false), new LinearLayout.LayoutParams(0, FILL, 1));
+        TextView title = label(name, 12, MUTED, false);
+        if (cameraTitle == null) cameraTitle = title;
+        else if (skewTitle == null) skewTitle = title;
+        r.addView(title, new LinearLayout.LayoutParams(0, FILL, 1));
         TextView value = label("—", 13, WHITE, true);
         r.addView(value);
         parent.addView(r, new LinearLayout.LayoutParams(FILL, 0, 1));
@@ -84,7 +110,19 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         top.addView(label("  Droidpilot", 19, WHITE, true));
         state = label("", 12, MINT, true);
         top.addView(state, new LinearLayout.LayoutParams(0, FILL, 1));
-        top.addView(label(Build.MODEL + "     /     観測専用・車両制御なし", 12, MUTED, false));
+        Button live = action("カメラ");
+        live.setId(R.id.camera);
+        live.setOnClickListener(v -> select(null));
+        top.addView(live);
+        Button pick = action("動画を開く");
+        pick.setId(R.id.open_video);
+        pick.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("video/*").addCategory(Intent.CATEGORY_OPENABLE), 2));
+        top.addView(pick);
+        Button usb = action("Panda");
+        usb.setId(R.id.panda);
+        usb.setOnClickListener(v -> panda.inspect());
+        top.addView(usb);
         root.addView(top, FILL, dp(48));
 
         LinearLayout body = row();
@@ -106,7 +144,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         secondary.setBackground(panel(0xff101b22));
         secondary.setContentDescription("表示を入れ替える");
         secondary.setOnClickListener(v -> wideFirst = !wideFirst);
-        side.addView(secondary, new LinearLayout.LayoutParams(FILL, 0, 5));
+        side.addView(secondary, new LinearLayout.LayoutParams(FILL, 0, 4));
         camera = metric(side, "2眼同期");
         skew = metric(side, "撮影時刻差");
         model = metric(side, "推論");
@@ -117,7 +155,14 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         toggle.setTextSize(14);
         toggle.setBackground(panel(0xff233540));
         toggle.setOnClickListener(v -> {
-            if (paused) {
+            if (video != null && !ended && engine != null) {
+                filePaused = !filePaused;
+                engine.pauseFile(filePaused);
+                toggle.setText(filePaused ? "再開" : "一時停止");
+                state.setText(filePaused ? "    一時停止" : "    動画・単眼");
+            } else if (ended) {
+                select(video);
+            } else if (paused) {
                 paused = false;
                 requested = false;
                 startIfReady();
@@ -132,10 +177,29 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         root.addView(body, new LinearLayout.LayoutParams(FILL, 0, 1));
         LinearLayout foot = row();
         foot.addView(label("●  推定進路    ", 11, MINT, false));
-        foot.addView(label("●  車線     /     未校正", 11, WHITE, false), new LinearLayout.LayoutParams(0, FILL, 1));
-        foot.addView(label("小画面をタップして切替", 11, MUTED, false));
+        scores = label("●  車線", 11, WHITE, false);
+        foot.addView(scores, new LinearLayout.LayoutParams(0, FILL, 1));
+        foot.addView(label("openpilot 1.0    /    未校正・車両制御なし", 11, MUTED, false));
         root.addView(foot, FILL, dp(28));
         setContentView(root);
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == 2 && result == RESULT_OK && data != null && data.getData() != null) select(data.getData());
+    }
+
+    void select(Uri uri) {
+        stop();
+        video = uri;
+        wideFirst = true;
+        paused = requested = filePaused = ended = false;
+        startIfReady();
+    }
+
+    @Override protected void onDestroy() {
+        panda.close();
+        super.onDestroy();
     }
 
     @Override protected void onResume() {
@@ -146,7 +210,7 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
 
     private void startIfReady() {
         if (!resumed || paused || engine != null) return;
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        if (video == null && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             if (!requested) {
                 requested = true;
                 requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
@@ -156,7 +220,8 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
             return;
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        engine = new VisionEngine(getApplicationContext(), this);
+        filePaused = ended = false;
+        engine = new VisionEngine(getApplicationContext(), this, video);
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] result) {
@@ -183,24 +248,51 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         state.setTextColor(error ? 0xffffc181 : MUTED);
         state.setText(paused ? "     停止中" : "     起動中");
         message.setText(text);
-        toggle.setText(paused ? "開始" : "停止");
+        toggle.setText(paused ? "開始" : video == null ? "停止" : "一時停止");
+        scores.setText("●  車線");
+        cameraTitle.setText(video == null ? "カメラ" : "動画位置");
+        skewTitle.setText(video == null ? "撮影時刻差" : "動画長");
         model.setText("—");
         camera.setText("—");
         timing.setText("—");
         skew.setText("—");
     }
 
+    @Override public void finished(long frames) {
+        ended = true;
+        engine = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        state.setText("    動画終了");
+        toggle.setText("再解析");
+        Log.i(StereoCamera.TAG, "Replay completed frames=" + frames);
+    }
+
+    private static String seconds(long us) {
+        return us < 0 ? "—" : String.format(Locale.US, "%.2f s", us / 1e6);
+    }
+
+    private static int percent(float logit) {
+        return (int)Math.round(100 / (1 + Math.exp(-logit)));
+    }
+
     @Override public void frame(int[][] rgb, float[] output, VisionEngine.Stats stats) {
-        primary.update(rgb[wideFirst ? 1 : 0], wideFirst, output, true);
-        secondary.update(rgb[wideFirst ? 0 : 1], !wideFirst, output, false);
+        primary.update(rgb[wideFirst ? 1 : 0], wideFirst, output, true, stats.mono);
+        secondary.update(rgb[wideFirst ? 0 : 1], !wideFirst, output, false, stats.mono);
         if (stats.frames == 1) {
             message.setText("");
-            state.setText("     ●  2眼ライブ");
+            state.setText(video != null ? "    動画・単眼" : stats.mono ? "    単眼ライブ" : "    ●  2眼ライブ");
             state.setTextColor(MINT);
+            if (video == null) cameraTitle.setText(stats.mono ? "カメラ" : "2眼同期");
+        }
+        scores.setText(getString(R.string.lane_scores, percent(output[531]), percent(output[533])));
+        if (video != null) {
+            camera.setText(seconds(stats.timeUs));
+            skew.setText(seconds(stats.durationUs));
+        } else {
+            camera.setText(stats.cameraHz == 0 ? "…" : String.format(Locale.US, "%.1f Hz", stats.cameraHz));
+            skew.setText(stats.mono ? "—" : String.format(Locale.US, "%.2f ms", stats.skewMs));
         }
         if (stats.frames % 4 == 1) {
-            camera.setText(stats.cameraHz == 0 ? "…" : String.format(Locale.US, "%.1f Hz", stats.cameraHz));
-            skew.setText(String.format(Locale.US, "%.2f ms", stats.skewMs));
             model.setText(stats.modelHz == 0 ? "…" : String.format(Locale.US, "%.1f Hz", stats.modelHz));
             timing.setText(String.format(Locale.US, "%.0f ms", stats.latencyMs));
         }

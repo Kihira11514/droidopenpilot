@@ -13,15 +13,16 @@ from onnx import TensorProto as T
 
 HERE = Path(__file__).resolve().parent
 NAME = 'driving_supercombo.onnx'
-SOURCE = HERE.parent / 'openpilot/selfdrive/modeld/models' / NAME
-SHA = '586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c'
+# commaai/openpilot v1.0, commit 8773a6b3f7a92479638e2e97829a10d067f61e27.
+# The working tree is newer. Pin the release object independently of its LFS pointer.
+SHA = '962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548'
 URL = f'https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256/{SHA}'
-ORIGINAL = HERE / 'build/upstream' / NAME
+ORIGINAL = HERE / 'build/upstream/driving_v1.0.onnx'
 TARGET = HERE / 'build/model' / NAME
 
 
 def verified(path):
-  if not path.is_file() or path.stat().st_size != 69_699_274:
+  if not path.is_file() or path.stat().st_size != 69_699_272:
     return False
   with path.open('rb') as f:
     h = sha256()
@@ -56,10 +57,7 @@ def promote(model):
 
 
 def main():
-  local = verified(SOURCE)
-  if not local and (SOURCE.stat().st_size > 256 or f'oid sha256:{SHA}' not in SOURCE.read_text().splitlines()):
-    raise SystemExit('Upstream model changed. Check tensor layout and decoder offsets before upgrading.')
-  if not local and not verified(ORIGINAL):
+  if not verified(ORIGINAL):
     ORIGINAL.parent.mkdir(parents=True, exist_ok=True)
     tmp = ORIGINAL.with_suffix('.partial')
     with urlopen(URL, timeout=120) as src, tmp.open('wb') as out:
@@ -67,7 +65,7 @@ def main():
     if not verified(tmp):
       raise SystemExit('Model size or SHA-256 mismatch')
     tmp.replace(ORIGINAL)
-  model = promote(onnx.load(SOURCE if local else ORIGINAL))
+  model = promote(onnx.load(ORIGINAL))
   TARGET.parent.mkdir(parents=True, exist_ok=True)
   onnx.save(model, TARGET)
 

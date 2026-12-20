@@ -1,30 +1,36 @@
 # Droidpilot for Android
 
-スマートフォンで openpilot の映像認識を動かす、Flowpilot の発想を引き継いだ実験用プロジェクトです。[openpilot 1.0.1](https://github.com/commaai/openpilot/tree/1b90e806774cb4e1e00b6621da6e5e890a5c3748) をベースに、[Android アプリ](android/) を追加しています。
+スマートフォンで openpilot の映像認識を動かす、Flowpilot の発想を引き継いだ実験用プロジェクトです。[openpilot 1.0.1](https://github.com/commaai/openpilot/tree/1b90e806774cb4e1e00b6621da6e5e890a5c3748) をベースに、[Android アプリ](android/) では [公式 v1.0](https://github.com/commaai/openpilot/tree/8773a6b3f7a92479638e2e97829a10d067f61e27) の映像モデル `driving_supercombo` を使います。
 
-**停車中の動作確認・研究用です。** 画面の車線と推定進路は未校正です。運転判断には使用しないでください。車両接続、操舵、加減速、運転者監視は実装していません。下にある上流版の車種・機能・セットアップの説明は Android 版には適用されません。
+**停車中の動作確認・研究用です。** 画面の車線と推定進路は未校正です。運転判断には使用しないでください。操舵、加減速、運転者監視は実装していません。下にある上流版の車種・機能・セットアップの説明は Android 版には適用されません。
 
-### 起動と表示
+### APK の使い方
 
-1. 横向きにして Droidpilot を開き、カメラの使用を許可します。root、Termux、外部 PC、ネット接続は実行時に不要です。
-2. 「2眼ライブ」が点灯すると、大画面に超広角、小画面にメインの**モデル入力範囲**が表示されます。小画面をタップすると表示を入れ替えられます。モデルへの入力順は固定です。
-3. 白は推定車線、緑は推定進路です。低確率の車線や近距離しか予測できない進路は表示されない場合があります。「停止」またはアプリを離れる操作で撮影と推論が止まります。映像の保存・送信は行いません。
+Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインストールします。モデルを同梱しており、実行時に root、Termux、PC、ネット接続は不要です。アプリは撮影した映像を保存・送信しません。
 
-### 端末と制約
+1. 横向きで Droidpilot を開き、ライブ撮影にはカメラの使用を許可します。「2眼ライブ」では大画面に超広角、小画面にメインの**モデル入力範囲**が表示されます。小画面をタップすると表示が入れ替わります。
+2. 「動画を開く」で端末上の横向き動画を選びます。回転情報のない H.264 MP4、1280×720 で検証しています。YouTube の URL 入力には対応していません。動画は単眼として扱い、音声は使いません。「一時停止」「再開」「再解析」が使えます。「カメラ」でライブに戻ります。
+3. 白はモデルの確率が 50% 以上の車線、緑は推定進路です。下部の数値は自車線の左右の境界に対するモデルの確率です。正解率や運転の安全度を表す値ではありません。
+4. ライブの「停止」または画面を離れる操作で撮影と推論が止まります。動画解析中にアプリを離れると、復帰時に先頭から解析し直します。
 
-Android 11 以上の arm64 端末が対象です。Camera2 から背面の論理カメラを開き、広さの違う 2 つの物理 ID に YUV 出力を割り当てます。センサー向き 90°、共通解像度 1280×720、960×720、640×480 のいずれかと同時撮影への対応が必要です。2 眼を開けない場合はエラーで停止します。
+### 実機と制約
 
-| 実機 | OS | メイン / 超広角 | 同期した画像の組数 | 端末内推論 |
+| 実機 | OS | 背面カメラ | メインの取得速度 | 端末内推論 |
 | --- | --- | --- | --- | --- |
-| Pixel 4a (5G) | Android 11 | 4.38 / 2.22 mm | 29.8 Hz | 5.4 Hz |
-| Pixel 6a | Android 16 | 4.38 / 2.35 mm | 29.1 Hz | 9.0 Hz |
+| Pixel 4a (5G) | Android 11 | メイン 4.38 mm ＋ 超広角 2.22 mm | 29.7 Hz | 5.3 Hz |
+| Pixel 6a | Android 16 | メイン 4.38 mm ＋ 超広角 2.35 mm | 29.2 Hz | 8.0 Hz |
+| M07 | Android 15 | メイン 4.266 mm、単眼 | 16.7 Hz | 8.2 Hz |
 
-両端末で同時に約 65 秒間動かしたときの参考値です。最初と最後の記録の累積フレーム数と経過時間から計算しました。各レンズの取得解像度は 1280×720 です。REDMAGIC Air 系は未検証です。メーカーがサードパーティーアプリに物理カメラを公開しているか、実機で確認する必要があります。
+3 台で同時に約 30 秒間動かした参考値です。各レンズの取得解像度は 1280×720 です。最初と最後の記録の累積枚数と経過時間から算出しました。端末の温度や照明で変動します。REDMAGIC Air 系は未検証です。
 
-- 物理 ID を決め打ちせず、焦点距離とセンサー幅から選びます。論理カメラのズーム比を下限に設定し、Pixel 4a (5G) で超広角がメイン相当にクロップされるのを防ぎます。撮影時刻の差が 16 ms を超える組は破棄します。
-- [上流のカメラ変換](openpilot/common/transformations/model.py) と [modeld](openpilot/selfdrive/modeld/modeld.py) に合わせ、メインと超広角をそれぞれ 512×256 に変換します。ONNX Runtime の CPU で公式の driving_supercombo を実行し、画像・特徴量・意図の履歴を連続して更新します。処理中のフレームは待ち行列に積みません。
-- 光軸は正面、取り付け高さは 1.22 m、右ハンドル、遅延入力は 0.2 / 0.4 秒と仮定しています。歪み、カメラ間の位置ずれ、車体姿勢の補正は未実装です。推論は上流の想定する 20 Hz に届いておらず、履歴の時間間隔も異なります。
-- 今後の検証項目は、取り付け校正、録画データでの再現性、端末の発熱と持続性能、推論の高速化です。
+- Camera2 の論理カメラに属する物理レンズを、焦点距離とセンサー幅から選びます。ズーム比を下限に設定し、Pixel 4a (5G) で超広角の映像がメイン相当に切り取られるのを防ぎます。撮影時刻の差が 16 ms を超える組は破棄します。
+- 対応する背面の組が公開されない場合は単眼で起動します。M07 と動画の「全景側」「中央」は同じ映像の異なる切り出しです。実際の超広角の視野は復元できません。ライブにはセンサー向き 90° と 1280×720、960×720、640×480 のいずれかの YUV 出力が必要です。
+- [上流のカメラ変換](openpilot/common/transformations/model.py) と [modeld](openpilot/selfdrive/modeld/modeld.py) に合わせ、大小の画角を各 512×256 に変換し、ONNX Runtime の CPU で履歴を更新します。ライブでは処理中のフレームを捨てるため、想定の 20 Hz より履歴の間隔が長くなります。動画では映像の時間軸を 50 ms ごとに分け、各区間の最初のフレームを順に処理します。実際の再生には元の尺より時間がかかります。
+- 取り付け高さ 1.22 m、右ハンドル、遅延入力 0.2 / 0.4 秒を仮定しています。録画は焦点距離を画面幅の 46%、地平線を上から 60% に固定しています。レンズ歪み、カメラ間の位置ずれ、車体姿勢の校正は未実装です。
+
+### Panda の USB 診断
+
+USB ホスト対応の端末に Panda を OTG 接続し、「Panda」をタップして USB アクセスを許可します。機種、ファームウェア、パケットバージョン、状態応答の長さを読み取ります。CAN の送受信、安全設定の変更、ファームウェア更新は行いません。Black Panda は v1.0 の上流サポート対象外です。旧型の USB 応答を PC で確認しました。Android からの OTG 実機接続は未検証です。
 
 ### ビルドとテスト
 
@@ -42,12 +48,30 @@ adb -s "$SERIAL" shell am start -n dev.droidopenpilot.vision/.VisionActivity
 ```sh
 ./gradlew assembleDebugAndroidTest
 adb -s "$SERIAL" install -r build/outputs/apk/androidTest/debug/DroidOpenpilot-debug-androidTest.apk
-adb -s "$SERIAL" shell am instrument -w dev.droidopenpilot.vision.test/androidx.test.runner.AndroidJUnitRunner
+pkg=dev.droidopenpilot.vision
+adb -s "$SERIAL" shell am instrument -w "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
 ```
 
-[モデル準備処理](android/prepare_model.py) は上流の LFS ポインター、取得したモデルのサイズと SHA-256 を検証します。Pixel 上の半精度演算で参照出力からのずれを確認したため、重みは元の精度で格納して計算時に FP32 へ変換します。モデルを更新する場合は出力スライス、状態、画像レイアウト、テストの参照値を再確認してください。
+[モデル準備処理](android/prepare_model.py) は v1.0 の LFS ポインターに記載されたサイズと SHA-256 に照らして取得ファイルを検証します。Pixel 上の半精度演算で参照出力からのずれを確認したため、重みは元の精度で格納して計算時に FP32 へ変換します。モデルを更新する場合は出力スライス、状態、画像レイアウト、テストの参照値を再確認してください。
 
-ローカルテストは YUV のストライド、画素順、投影、表示色を検査します。実機テストは合成画像 3 枚でデスクトップ版との 24 点の出力差を確認し、実カメラの表示切替、停止、再開、画面再生成を検査します。実際の道路での精度は評価していません。
+ローカルテストは YUV のストライド、画素順、投影、表示色、Panda の診断表示を検査します。実機テストは合成画像 3 枚でデスクトップ版との 24 点の出力差を確認し、実カメラの表示切替、停止、再開、画面再生成を検査します。
+
+### 同じ録画を端末と PC で照合する
+
+上のビルドとインストール後、`android/` で実行します。PC 側は FFmpeg と ffprobe が必要です。デバッグ版のテスト用キャッシュに動画を転送します。
+
+```sh
+clip=/path/to/landscape.mp4
+mkdir -p ../.tmp/replay-result
+adb -s "$SERIAL" shell -T run-as "$pkg" dd of=cache/sample.mp4 bs=65536 < "$clip"
+adb -s "$SERIAL" shell am instrument -w -e class "$pkg.ReplayTest,$pkg.ReplayUiTest" \
+  -e clip sample "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+adb -s "$SERIAL" exec-out run-as "$pkg" cat cache/sample.csv > ../.tmp/replay-result/device.csv
+uv run --no-project --script replay.py --out ../.tmp/replay-result \
+  --android-csv ../.tmp/replay-result/device.csv "$clip"
+```
+
+[replay.py](android/replay.py) は動画全体で左右の確率が同時に 50% 以上だった割合を表示し、全モデル出力を NPZ に保存します。`--android-csv` を付けると、左右の判定とその元の値、推定進路の 10 点目の X/Y を照合します。PC 単独でも動画を複数指定して解析できます。実装間の一致や録画内での車線検出から、実車が操舵して車線内にとどまれるかは判断できません。
 
 ---
 
