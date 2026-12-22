@@ -154,6 +154,10 @@ public final class VisionActivity extends Activity implements VisionEngine.Sink 
         panda = new PandaUsb(this,signals,usb);
         usb.setOnClickListener(v -> panda.inspect());
         top.addView(usb);
+        Button diagnostics=action("車両");
+        diagnostics.setId(R.id.diagnostics);
+        diagnostics.setOnClickListener(v -> startActivity(new Intent(this,VehicleActivity.class)));
+        top.addView(diagnostics);
         Button adjust=action("設定");
         adjust.setId(R.id.settings);
         adjust.setOnClickListener(v -> {

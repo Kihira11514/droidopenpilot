@@ -83,7 +83,7 @@ final class VisionSettings {
         host=note("Android Auto の接続を確認中");
         host.setId(R.id.host_status);
         note("車載機の接続状態を検出します。VW の画面世代からは車台や CAN の方式は決まりません。USB 端子を黒Panda に使う場合、対応車ではワイヤレスの Android Auto を選んでください。");
-        section("車両  /  Black Panda 受信専用");
+        section("車両  /  Panda 受信専用");
         selection=prefs.getString("vehicle","");
         vehicle=button(selection.isEmpty() ? "車名・年式・fork を検索" : selection);
         vehicle.setId(R.id.vehicle);
@@ -96,7 +96,7 @@ final class VisionSettings {
         note("一覧は各プロジェクトの掲載情報です。車名だけで信号を決められないため、車両の仕様と一致する場合のみ下で受信形式を指定してください。");
         profile=spinner(R.id.profile,Arrays.stream(Signals.Profile.values()).map(p -> p.name).toArray(String[]::new),
                 Signals.Profile.parse(prefs.getString("profile","")).ordinal());
-        note("VW の車台とインフォテインメントは別の仕様です。黒Pandaの MEB は従来形式の ESP_21 が届く場合のみ車速を取得します。CAN FD の四輪速は読めません。受信開始は Panda から行います。");
+        note("Golf 8.5 は実車未確認の診断専用です。適用後に Panda の10秒テストを選べます。黒Panda は Classic CAN のみ、Red Panda は対応版の受信試験のみです。Wi-Fi OBD2 はメイン画面の「車両」から開きます。");
         wheelbase=number("操舵シミュレーション用ホイールベース（m）",prefs.getFloat("wheelbase",2.7f));
         wheelbase.setId(R.id.wheelbase);
         showSuggestion();
@@ -112,7 +112,7 @@ final class VisionSettings {
                         .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY,true),OPEN_LOG);
             } catch (ActivityNotFoundException e) { logSummaryMessage("ファイル選択を開けません"); }
         });
-        logSummary=note("can0 のログを端末内で集計します。最大32 MiB。CAN FD 記録の四輪速は MEB と MQB Evo が48バイト、MEB 2024 は64バイトです。MQB Evo の車種適合と車両固有の検査符号は未検証です。校正には使いません。");
+        logSummary=note("端末内で最大32 MiB。Golf 8.5 は can0〜2 を別々に集計し、四輪速は64バイト版を照合します。その他は can0 のみ。校正には使いません。");
         logSummary.setId(R.id.can_summary);
         section("表示");
         flag("lanes","車線  •  白",true);

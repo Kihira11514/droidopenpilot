@@ -26,6 +26,35 @@ public class SettingsTest {
         fail("no output for "+network.title);
     }
 
+    @Test public void golfDiagnosticsRoundTrip() {
+        var inst=InstrumentationRegistry.getInstrumentation();
+        var prefs=inst.getTargetContext().getSharedPreferences("vision",0);
+        String original=prefs.getString("profile",null);
+        Network network=Network.selected(prefs.getString("network",null));
+        try (var scene=ActivityScenario.launch(VisionActivity.class)) {
+            waitFor(scene,network);
+            scene.onActivity(a -> assertTrue(a.findViewById(R.id.settings).performClick()));
+            inst.waitForIdleSync();
+            scene.onActivity(a -> {
+                var d=a.settings.dialog;
+                a.settings.selectVehicle("Volkswagen Golf 8.5 日本仕様 2025\nゴルフ8.5 ハッチバック / MIB4 / 実車未確認\nDroidpilot");
+                assertTrue(d.findViewById(R.id.spec_suggestion).performClick());
+                assertEquals(Signals.Profile.GOLF85.ordinal(),((Spinner)d.findViewById(R.id.profile)).getSelectedItemPosition());
+                assertEquals("2.62",((EditText)d.findViewById(R.id.wheelbase)).getText().toString());
+                d.cancel();
+            });
+            assertEquals(original,prefs.getString("profile",null));
+            var monitor=inst.addMonitor(VehicleActivity.class.getName(),null,false);
+            scene.onActivity(a -> assertTrue(a.findViewById(R.id.diagnostics).performClick()));
+            var vehicle=inst.waitForMonitorWithTimeout(monitor,5000);
+            assertNotNull(vehicle);
+            inst.waitForIdleSync();
+            inst.runOnMainSync(vehicle::finish);
+            inst.waitForIdleSync();
+            waitFor(scene,network);
+        }
+    }
+
     @Test public void recordingStaysOfflineInSettings() throws Exception {
         var ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
         var prefs=ctx.getSharedPreferences("vision",0);

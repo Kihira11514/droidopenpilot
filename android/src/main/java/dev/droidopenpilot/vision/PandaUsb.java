@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
 
-/** User-initiated USB identification and optional receive-only Black Panda sampling. */
+/** User-initiated USB identification and optional receive-only Panda sampling. */
 final class PandaUsb {
     private static final String ACTION = "dev.droidopenpilot.vision.USB_PERMISSION";
     private final Activity activity;
@@ -103,7 +103,7 @@ final class PandaUsb {
         new Thread(() -> {
             UsbDeviceConnection connection = null;
             String result;
-            boolean canRead = false;
+            int supportedType = 0;
             try {
                 connection = usb.openDevice(device);
                 if (connection == null) throw new IOException("USB を開けません");
@@ -113,17 +113,17 @@ final class PandaUsb {
                 byte[] health = query(connection, 0xd2, 64);
                 result = describe(hw[0] & 255, new String(version, StandardCharsets.US_ASCII).trim(),
                         packets, health.length);
-                canRead = hw[0] == 3 && packets.length == 3 && packets[1] == 4;
+                if (supported(hw[0],packets,profile())) supportedType=hw[0];
             } catch (IOException | RuntimeException e) {
                 result = "USB 読み取りエラー  " + e.getMessage();
             } finally {
                 if (connection != null) connection.close();
             }
             String text = result;
-            boolean allowRead = canRead;
+            int type = supportedType;
             activity.runOnUiThread(() -> {
                 reading = false;
-                show(text, allowRead ? device : null);
+                show(text, type==0 ? null : device,type);
             });
         }, "panda-read-only").start();
     }
@@ -144,10 +144,14 @@ final class PandaUsb {
             default -> String.format(Locale.US, "Panda 0x%02x", type);
         };
         String protocol = versions.length == 3 ? String.format(Locale.US, "Health %d · CAN %d · CAN Health %d",
-                versions[0] & 255, versions[1] & 255, versions[2] & 255) : "パケット情報 " + versions.length + " B";
+                versions[0] & 255, versions[1] & 255, versions[2] & 255) : versions.length==8 ?
+                String.format(Locale.US,"Health %08X · CAN %08X",word(versions,0),word(versions,4)) : "パケット情報 " + versions.length + " B";
         // Some legacy builds advertise health v11 but return 57 bytes instead of 55.
         // Deliberately report the response length without interpreting the payload.
-        return hardware + "\nFW  " + firmware + "\n" + protocol + "\n状態応答  " + length
+        String note=type==7 ? (supported(7,versions,Signals.Profile.GOLF85)
+                ? "\nGolf 8.5 の受信形式で10秒テストのみ利用できます。"
+                : "\n未確認の受信形式です。USB 機器情報のみ表示します。") : "";
+        return hardware + "\nFW  " + firmware + "\n" + protocol + note + "\n状態応答  " + length
                 + " B（未解析）\n\nCAN 送信・設定変更・ファーム更新は行いません。";
     }
 
@@ -164,19 +168,37 @@ final class PandaUsb {
         }
     }
 
-    private void sample(UsbDevice device, boolean timed) {
+    private Signals.Profile profile() {
+        return Signals.Profile.parse(activity.getSharedPreferences("vision",0).getString("profile",""));
+    }
+
+    private static int word(byte[] bytes,int i) {
+        return (bytes[i]&255) | (bytes[i+1]&255)<<8 | (bytes[i+2]&255)<<16 | (bytes[i+3]&255)<<24;
+    }
+
+    static boolean supported(int type,byte[] versions,Signals.Profile profile) {
+        boolean v4=versions.length==3 && versions[1]==4;
+        if (type==3) return v4;
+        if (type!=7 || profile!=Signals.Profile.GOLF85) return false;
+        // New firmware uses two little-endian version words, not the legacy byte triple.
+        // Exact CAN layout hashes from opendbc ce427b03 and empatidf de623f68.
+        return v4 || versions.length==8 && (word(versions,4)==0x83e460b9 || word(versions,4)==0x75abf276);
+    }
+
+    private void sample(UsbDevice device, boolean timed, int type) {
         if (reading || closed || background) return;
+        Signals.Profile selected=profile();
+        if (!timed && (type!=3 || selected==Signals.Profile.GOLF85)) return;
         reading = true;
         streaming = true;
         button.setText(timed ? "診断中止" : "受信停止");
-        PandaCheck check = timed ? new PandaCheck(Signals.Profile.parse(
-                activity.getSharedPreferences("vision", 0).getString("profile", ""))) : null;
+        PandaCheck check = timed ? new PandaCheck(selected,type==7) : null;
         new Thread(() -> {
             String message;
             String stamp = timed ? String.format(Locale.US, "%1$tF %1$tT%n", System.currentTimeMillis()) : "";
             if (timed) remember(stamp + "診断開始（未完了）");
             try {
-                message = receive(device, check);
+                message = receive(device, check, type,selected);
             } catch (IOException | RuntimeException e) {
                 message = "受信エラー  " + e.getMessage();
             }
@@ -193,13 +215,13 @@ final class PandaUsb {
         }, "panda-can-in").start();
     }
 
-    private String receive(UsbDevice device, PandaCheck check) throws IOException {
+    private String receive(UsbDevice device, PandaCheck check, int type, Signals.Profile selected) throws IOException {
         UsbDeviceConnection connection = usb.openDevice(device);
         if (connection == null) throw new IOException("Panda が切断されました");
         try {
             byte[] versions = query(connection, 0xdd, 8);
-            if (query(connection, 0xc1, 64)[0] != 3 || versions.length != 3 || versions[1] != 4) {
-                throw new IOException("Black Panda CAN v4 のみ対応しています");
+            if (query(connection, 0xc1, 64)[0] != type || !supported(type,versions,selected)) {
+                throw new IOException("Panda の機種または CAN パケット版が一致しません");
             }
             for (int i = 0; i < device.getInterfaceCount(); i++) {
                 UsbInterface iface = device.getInterface(i);
@@ -227,9 +249,10 @@ final class PandaUsb {
                             else if (can != null) can.accept(input, n);
                             if (check != null && SystemClock.elapsedRealtime() - start >= PandaCheck.DURATION_MS) {
                                 // An empty read is normal on the bench. Recheck the device before reporting.
-                                if (query(connection, 0xc1, 64)[0] != 3) throw new IOException("Black Panda を再確認できません");
+                                if (query(connection, 0xc1, 64)[0] != type) throw new IOException("Panda を再確認できません");
                                 if (!streaming || closed) break;
-                                return check.report(SystemClock.elapsedRealtime() - start);
+                                return check.report(SystemClock.elapsedRealtime() - start,versions.length==8 ?
+                                        String.format(Locale.US,"%08X",word(versions,4)) : "v4");
                             }
                         }
                         return can != null ? can.summary() : "診断を中止しました。";
@@ -244,15 +267,19 @@ final class PandaUsb {
         }
     }
 
-    private void show(String message) { show(message, null); }
+    private void show(String message) { show(message, null,0); }
 
-    private void show(String message, UsbDevice device) {
+    private void show(String message, UsbDevice device, int type) {
         if (closed || activity.isFinishing() || activity.isDestroyed()) return;
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("Panda  /  USB 診断")
                 .setMessage(message).setPositiveButton("閉じる", null);
-        if (device != null) builder.setNeutralButton("CAN 受信開始", (dialog, which) -> sample(device, false))
-                .setNegativeButton("10秒テスト", (dialog, which) -> sample(device, true))
-                .setMessage(message + "\n10秒テストは端末に直近の集計のみを残します。");
+        if (device != null) {
+            if (profile()!=Signals.Profile.GOLF85 && type==3)
+                builder.setNeutralButton("CAN 受信開始", (dialog, which) -> sample(device, false,type));
+            builder.setNegativeButton("10秒テスト", (dialog, which) -> sample(device, true,type))
+                .setMessage(message+"\n"+profile().name+"\n"+(type==7 ? "Red Panda は未検証。現在のバス設定のまま受信します。" : "黒Panda は Classic CAN 専用です。")
+                        +"\n10秒テストは端末に直近の集計のみを残します。");
+        }
         dialog = builder.show();
     }
 }

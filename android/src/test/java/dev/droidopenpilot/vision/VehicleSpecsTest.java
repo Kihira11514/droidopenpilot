@@ -11,7 +11,7 @@ public class VehicleSpecsTest {
         try (var in=Files.newBufferedReader(Path.of("src/main/assets/platforms.tsv"))) {
             var specs=new VehicleSpecs(in);
             var rows=Files.readAllLines(Path.of("src/main/assets/vehicles.tsv"));
-            assertEquals(683,rows.size());
+            assertEquals(684,rows.size());
             assertEquals(137,rows.stream().filter(s->s.contains("AlexandreSato")).count());
             for (String row:rows) {
                 String selection=row.replace('\t','\n');
@@ -21,8 +21,13 @@ public class VehicleSpecsTest {
                 count++;
                 if (spec.profile()!=Signals.Profile.NONE) formats++;
             }
-            assertEquals(336,count);
-            assertEquals(205,formats);
+            assertEquals(337,count);
+            assertEquals(206,formats);
+            String golf=rows.stream().filter(s->s.contains("Golf 8.5")).findFirst().orElseThrow().replace('\t','\n');
+            assertEquals(2.62,specs.suggest(golf).wheelbase(),.0001);
+            assertEquals(Signals.Profile.GOLF85,specs.suggest(golf).profile());
+            assertNull(specs.suggest(golf.replace("Droidpilot","openpilot")));
+            assertTrue(VehicleSpecs.matches(VehicleSpecs.searchKey(golf),VehicleSpecs.query("VW Golf8.5")));
             String latest="Volkswagen ID.4 2024-25\nACC\nsunny, openpilot";
             assertEquals(Signals.Profile.MEB24,specs.suggest(latest).profile());
             assertEquals(Signals.Profile.MEB,specs.suggest(latest.replace("2024-25","2021-23")).profile());

@@ -6,7 +6,7 @@ Flowpilot の発想を引き継ぎ、スマートフォンのカメラや録画�
 
 ### APK の使い方
 
-Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインストールします。0.5.2 は 8 種類のモデルを同梱し、同じ重みの配布元を含めて 12 項目から選べます。実行時の root、Termux、ネット接続は不要です。アプリはカメラ映像や位置情報を保存・送信しません。
+Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインストールします。0.6.0 は 8 種類のモデルを同梱し、同じ重みの配布元を含めて 12 項目から選べます。root、Termux、インターネット接続は不要です。Wi-Fi OBD2 の診断時だけアダプターのローカルネットワークを使用します。アプリはカメラ映像や位置情報を保存・送信しません。
 
 1. 横向きでアプリを開き、ライブ撮影にはカメラの使用を許可します。小画面をタップすると表示が入れ替わります。「停止」やバックグラウンドへの移行で撮影と推論が止まります。
 2. 「動画」から回転情報のない横長の動画を選びます。H.264 の MP4 で動作を確認しています。動画は単眼として扱い、音声は使いません。「設定」の「録画の入力画角」で投影条件を選びます。元の画角での表示をオフにするとモデルに渡した全景を確認できます。一時停止、再開、先頭からの再解析ができます。「カメラ」でライブに戻ります。
@@ -43,20 +43,21 @@ Android 11 以上の arm64 端末に `DroidOpenpilot-debug.apk` をインスト�
 
 ### 車両情報・VW・Black Panda
 
-「設定」で車名、年式、パッケージ、fork 名を検索できます。[車種一覧の作成元](android/vehicle_catalog.py) は公式の `docs/CARS.md` と固定した各 fork の公開情報です。掲載は当該プロジェクトでの記載を示し、この APK での車両制御や個別車種の動作保証を意味しません。検索対象は重複をまとめて 683 件です。車名と年式が固定した定義に一致する 336 件でホイールベース、そのうち 205 件で受信形式を提案します。実際の車台や信号と一致するときだけ候補を適用してください。一覧だけの項目では手動で指定します。
+「設定」で車名、年式、パッケージ、fork 名を検索できます。Golf 8.5 はこのアプリ独自の診断候補です。[車種一覧の作成元](android/vehicle_catalog.py) は公式の `docs/CARS.md` と固定した各 fork の公開情報です。掲載は当該プロジェクトでの記載を示し、この APK での車両制御や個別車種の動作保証を意味しません。検索対象は重複をまとめて 684 件です。車名と年式が固定した定義に一致する 337 件でホイールベース、そのうち 206 件で受信形式を提案します。実際の車台や信号と一致するときだけ候補を適用してください。一覧だけの項目では手動で指定します。
 
 - VW MQB、MQB Evo、MEB、MLB、PQ、BMW E9x / E8x、Toyota、Honda、Hyundai、Subaru の一部の信号を [opendbc](https://github.com/commaai/opendbc/tree/66b4002800e30b0ca28f91f73e7dd872da147c76) に基づいて読み取ります。バス 0 の標準 ID、Classic CAN が対象です。車速・操舵角などの利用可能な項目は形式で異なります。車両のチェックサムやカウンターを全形式で検証する実装はありません。
 - BMW E82 / E90 は [BMW-E8x-E9x](https://github.com/BMW-E8x-E9x/openpilot/tree/51113899d1fbe5803b2836552c55dd318a220b1c) 由来の車速・操舵角・ヨーレート用の受信形式も選べます。opendbc の BMW 定義とは信号の位置と係数が異なります。
 - VW では [App-Connect](https://www.volkswagen.co.jp/ja/connectivity/app-connect.html) と車台の通信規格を分けて確認します。[CarConnection](https://developer.android.com/reference/androidx/car/app/connection/CarConnection) で Android Auto の投影接続と Android Automotive OS を区別します。認識画面はスマートフォン側に表示します。[Android Auto の対応カテゴリ](https://developer.android.com/training/cars) に車線認識画面は含まれず、純正ディスプレイへの直接表示は未対応です。外部画面オプションは Android が公開する保護されたプレゼンテーション用画面で、CAN による停車確認中のみ診断値を表示します。
 - USB ホスト対応スマートフォンに Black Panda を OTG で接続し「Panda」から USB アクセスを許可します。機種・ファームウェア・パケット版・状態応答長を読み取ります。ハードウェア 3、CAN v4 で「CAN 受信開始」を選ぶと受信を続けます。「受信停止」や画面を離れる操作で停止します。USB パケットのチェックサムを検査し、送信のエコーや拒否フレームを除外します。送信、設定の書き換え、ファーム更新は行いません。
 - [Black Panda](https://github.com/commaai/panda/blob/6ec0c80754cffab078001c4b73b313abbaf38629/board/boards/black.h#L191) は Classic CAN 専用です。8 バイトの信号でも CAN FD で届く場合があります。CAN パケット版 4 は Panda とホスト間の形式です。車両の CAN FD 対応を表しません。車両経由の実機受信は未検証です。
-- 「CAN 記録を調べる」で、選んだ受信形式に合わせて ASCII の `candump -L` 記録（`can0`、32 MiB まで）をオフラインで集計します。記録の値はライブ校正や外部画面の停車判定に入りません。
+- 「CAN 記録を調べる」で、選んだ受信形式に合わせて ASCII の `candump -L` 記録（通常は `can0`、Golf 8.5 診断のみ `can0`・`can1`・`can2`、32 MiB まで）をオフラインで集計します。記録の値はライブ校正や外部画面の停車判定に入りません。
 
-| 受信形式 | 8 バイトの車速と操舵角 | CAN FD の四輪速（記録のみ） |
+| 受信形式 | 8 バイトの車速と操舵角 | CAN FD の四輪速（記録の解析） |
 | --- | --- | --- |
 | MEB（ID.4 2021〜23） | ESP_21、LWI_01 | ESC_51、48 バイト |
 | MEB 2024（ID.4 2024〜25） | ESP_21、LWI_01 | ESC_51、64 バイト |
 | MQB Evo | ESP_19、LWI_01 | ESP_NEW_1、48 バイト |
+| Golf 8.5 日本仕様候補（診断のみ） | ESP_21、LWI_01 | ESC_51、64 バイト |
 
 ID.4 の年式区分は [opendbc の車両定義](https://github.com/commaai/opendbc/blob/66b4002800e30b0ca28f91f73e7dd872da147c76/opendbc/car/volkswagen/values.py) に基づきます。同じ CAN ID でも MEB と MQB Evo は操舵角の係数が異なります。MQB Evo は [DBC](https://github.com/commaai/opendbc/blob/66b4002800e30b0ca28f91f73e7dd872da147c76/opendbc/dbc/vw_mqbevo.dbc) に沿った解析用です。Golf 8・8.5、Passat B9 の車種適合は未確認です。Golf 7、Passat B8、Passat NMS の記録はそれぞれの世代にのみ使用します。
 
@@ -77,7 +78,35 @@ USB ホストは Panda 1 台につき 1 台です。Black Panda の物理入力�
 
 - 機器に合うブレークアウト、短いツイストペア、信号基準線、バス両端の 120 Ω 終端を用意します。内蔵終端を含めて 2 個とし、電源を切って CAN H–L 間が約 60 Ω であることを確認します。コネクタと給電条件は機器の資料で確認してください。
 - 各機器の通信速度を合わせ、Classic CAN のみのテスト信号で確認します。1 台の Black Panda を OTG でスマートフォンに順に接続します。2 台で同時に物理受信を試す場合は、受信機がもう 1 台必要です。
-- CAN FD の受信には FD 対応の受信機とアプリ側の対応が必要です。現状の USB 受信は Black Panda のみで、FD は記録の解析に限ります。
+- CAN FD の受信には FD 対応の受信機とアプリ側の対応が必要です。Red Panda の試験機能は下記の識別条件に合う機器での受信のみです。バスの速度設定・初期化・通信モード切り替えは行いません。
+
+### Golf 8.5 診断と Wi-Fi OBD2
+
+上部の「車両」を開くと撮影・推論を止めます。「通信なしで試す」は合成の ELM327 応答と [18 件の CAN 例](android/src/main/assets/golf85-example.txt) を処理します。例に含まれる故障コード P0133 は架空の値です。実際の診断は安全に駐車した状態で行ってください。
+
+#### Wi-Fi アダプターで標準 OBD を読む
+
+1. 端末を手持ちの ELM327 互換アダプターの Wi-Fi に接続します。インターネットなしでも接続を維持し、同じ機器を使用中の他の診断アプリを終了します。ワイヤレスデバッグは不要です。
+2. 「車両」の IP とポートを機器の説明書に合わせます。初期値は `192.168.0.10` と TCP `35000` です。表示される端末の IP と機器の IP は別です。端末と同じサブネットのプライベート IPv4 にだけ Wi-Fi ソケットを開きます。探索、自動再接続、モバイル通信への切り替えはありません。
+3. 「機器だけ確認」は `ATI` と `ATRV` で識別名と電圧を読みます。機器の応答だけでは車両との通信を確認できません。
+4. 「停車中に診断」で照会内容を確認し「読み取る」を押します。ISO 15765-4 CAN の標準 OBD2 を対象に、対応 PID、警告灯・コード数、車速、回転数、水温、エンジン負荷、スロットル開度と保存済み排出ガス関連 DTC を一度読みます。車両への要求は Mode 01 と 03 に限定します。設定変更、消去、VIN 取得、任意コマンドの送信はありません。`NO DATA` は未取得です。
+5. 「中止」、画面移動、通信切断、タイムアウトで終了します。接続先をアプリ設定に、直近の機器確認または車両照会の結果を専用キャッシュに保存します。USB で戻した開発版は `adb -s "$SERIAL" shell run-as dev.droidopenpilot.vision cat cache/obd-check.txt` で結果を読めます。
+
+[ObdDecoder](android/src/main/java/dev/droidopenpilot/vision/ObdDecoder.java) は [pires/obd-java-api 74c688fe](https://github.com/pires/obd-java-api/tree/74c688fe8d421bcfd90d1d3151161ccb1d2a86c9) の単位換算・DTC 解釈を移植しました。[Apache 2.0](android/src/main/assets/obd-java-LICENSE.txt) 適用部分です。ELM のプロンプトと分割応答に長さ・時刻の上限を設け、ヘッダーがあるときは同じ ECU の応答だけを採用します。ヘッダーのない複数 ECU は対応項目だけを合算し、矛盾する測定値を除外します。標準 OBD だけでは VW 固有のカメラ・ゲートウェイ・操舵 ECU の部品番号や CAN FD 適合は判定できません。
+
+#### MQB Evo 2024 候補の受信解析
+
+- 「車両」→「記録を開く」で `candump -L` を読みます。「設定」からも受信形式を指定して解析できます。車名検索で「Golf 8.5」を選ぶと、[日本仕様のハッチバック](https://www.volkswagen.co.jp/idhub/content/dam/onehub_pkw/importers/jp/pc/volkswagen/news/2025/info_250110_1_web.pdf) のホイールベース 2.62 m と診断専用形式を提案します。Variant には適用しません。
+- 「設定」で「VW Golf 8.5 日本仕様候補」を適用した場合、USB は「Panda」→「10秒テスト」のみです。黒Panda は Classic CAN のみです。Red Panda はハードウェア種別 7 で、[従来の CAN v4](https://github.com/commaai/panda/blob/6ec0c80754cffab078001c4b73b313abbaf38629/board/can_definitions.h) または [新しいパケット版の識別方法](https://github.com/commaai/panda/blob/2ac5253ddb7f7533b7f082796cb7016ef71fdd1e/python/constants.py) で `83E460B9`・`75ABF276` と一致する場合だけ診断受信を許可します。赤の実機は未確認です。Panda 経由で車両に CAN フレームを送る処理はありません。
+- [Golf85](android/src/main/java/dev/droidopenpilot/vision/Golf85.java) が各バスを別々に集計します。標準 ID のみを読み、長さ、CRC-8/H2F、カウンターの重複・飛び、品質フラグや範囲を照合します。CRC の対象が先頭部分だけの形式もあります。0x0FC の 48 B 版は 64 B 版と区別して除外します。車速と四輪平均の範囲は別々に表示します。
+- [empatidf de623f68](https://github.com/empatidf/opendbc/tree/de623f68468d40c8a2d1af08c3c62b5e0cddb1b1) の受信定義・検査方法を元に、[infiniteCable2 e2144d1d](https://github.com/infiniteCable2/opendbc/tree/e2144d1d70a2f061cf4c1a13909a4cc4928baf38) の操舵角・トルク・ヨー角速度・曲率・停止フラグ、[xiaoxx970 golf8-release 7ea3db25](https://github.com/xiaoxx970/opendbc/tree/7ea3db25ac08bcebb5ae08aee2ceb6050bd27f26) の左右の表示距離等を照合しました。ACC、純正クルーズ、Travel Assist、操舵状態は記録末尾の値と変化回数を表示します。ACC_19 の設定値・表示距離は CRC 検査対象外です。
+- Golf 8.5 実車の信号配置と係数は未確認です。他車の信号でも一致します。受信結果は車名の自動判定、ライブ校正、外部表示の停車判定、車両制御には使用しません。Panda も OBD も不要な試験には `VehicleDiagnosticsTest` と `PandaBenchTest` を使います。合成例をファイルと分割した Panda 受信パケットの両方で読み、集計の一致を検査します。追加の記録照合はローカルデータを用意した場合に限ります。短いフレームの FD 情報が失われている記録から、黒Panda で実際に届く件数は推定できません。
+
+[opendbc MIT](android/src/main/assets/opendbc-LICENSE.txt) · [MQB Evo 参照元の追加ライセンス](android/src/main/assets/mqbevo-LICENSE.txt)
+
+> This software is licensed under a custom license requiring permission for use.
+>
+> This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
 
 ### ビルドとテスト
 

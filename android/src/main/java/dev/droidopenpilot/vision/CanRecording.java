@@ -5,13 +5,14 @@ import java.util.Locale;
 
 /**
  * Offline candump -L reader. No reference to a live Signals, USB, calibration or simulator.
- * Accept only standard, non-error frames on can0. A plausible sample does not prove the
+ * Accept standard, non-error frames on can0 (Golf85 keeps can0/1/2 separate). A sample does not prove the
  * identity of a vehicle, a DBC match or a correct OEM checksum.
  */
 final class CanRecording {
     private static final int MAX_BYTES=32*1024*1024, MAX_LINE=256;
     private final Signals signals=new Signals();
     private final Signals.Profile profile;
+    private final Golf85 golf;
     private final byte[] payload=new byte[64];
     private long last=-1;
     private int frames, skipped, speedSamples, angles, wheelSamples;
@@ -19,8 +20,9 @@ final class CanRecording {
     private double minAngle=Double.POSITIVE_INFINITY, maxAngle=Double.NEGATIVE_INFINITY;
 
     record Summary(int frames, int skipped, int speeds, int wheels, int angles,
-                   double minKph, double maxKph, double minAngle, double maxAngle) {
+                   double minKph, double maxKph, double minAngle, double maxAngle, String golfReport) {
         String describe() {
+            if (golfReport!=null) return "記録  "+frames+" 件　形式・時刻除外 "+skipped+" 件\n"+golfReport;
             String speed=speeds==0 ? "車速なし" : String.format(Locale.US,"車速 %.1f 〜 %.1f km/h（%d件）",minKph,maxKph,speeds);
             String angle=angles==0 ? "操舵角なし" : String.format(Locale.US,"操舵角 %+.1f 〜 %+.1f°（%d件）",minAngle,maxAngle,angles);
             return String.format(Locale.US,"can0  %d件  除外 %d件\n%s\n%s\nCAN FD 四輪速 %d件  •  記録の解析のみ",
@@ -30,6 +32,7 @@ final class CanRecording {
 
     private CanRecording(Signals.Profile profile) {
         this.profile=profile;
+        golf=profile==Signals.Profile.GOLF85 ? new Golf85() : null;
         signals.select(profile);
     }
 
@@ -55,9 +58,9 @@ final class CanRecording {
             }
         }
         if (size>0) log.accept(line,size);
-        if (log.frames==0) throw new IOException("can0 の標準IDを読み取れません");
+        if (log.frames==0) throw new IOException((log.golf!=null ? "can0〜2" : "can0")+" の標準IDを読み取れません");
         return new Summary(log.frames,log.skipped,log.speedSamples,log.wheelSamples,log.angles,
-                log.minSpeed,log.maxSpeed,log.minAngle,log.maxAngle);
+                log.minSpeed,log.maxSpeed,log.minAngle,log.maxAngle,log.golf==null ? null : log.golf.describe());
     }
 
     private static int digits(char[] s, int start, int n, int radix) {
@@ -94,7 +97,9 @@ final class CanRecording {
         long t=seconds*1_000_000_000L+micros*1000L+1;
         if (t<last) return;
         int bus=spaces(line,i,end);
-        if (bus==i || bus+5>end || line[bus]!='c' || line[bus+1]!='a' || line[bus+2]!='n' || line[bus+3]!='0') return;
+        if (bus==i || bus+5>end || line[bus]!='c' || line[bus+1]!='a' || line[bus+2]!='n') return;
+        int channel=line[bus+3]-'0';
+        if (channel<0 || channel>(golf==null ? 0 : 2)) return;
         i=spaces(line,bus+4,end);
         if (i==bus+4 || i+4>end || line[i+3]!='#') return;
         int id=digits(line,i,3,16);
@@ -117,6 +122,10 @@ final class CanRecording {
         skipped--;
         frames++;
         last=t;
+        if (golf!=null) {
+            golf.accept(channel,id,fd,payload,0,length);
+            return;
+        }
         if (fd && id==252) {
             // MEB ESC_51 and MQB Evo ESP_NEW_1 place the four little-endian
             // wheel speeds at the same offsets. Do not infer a platform from ID 252.

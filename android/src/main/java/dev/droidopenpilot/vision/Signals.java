@@ -5,6 +5,7 @@ final class Signals {
     enum Profile {
         NONE("車速信号なし"), MQB("VW MQB"), EVO("VW MQB Evo"), MEB("VW MEB（ID.4 2021〜23）"),
         MEB24("VW MEB 2024（ID.4 2024〜25）"),
+        GOLF85("VW Golf 8.5 日本仕様候補（診断のみ）"),
         MLB("VW MLB"), PQ("VW PQ"),
         BMW("BMW E9x / E8x · opendbc"), BMW_FORK("BMW E82 / E90 · BMW-E8x-E9x fork"), TOYOTA("Toyota 2017"), HONDA("Honda 共通"), SUBARU("Subaru Global"), HYUNDAI("Hyundai Classic");
         final String name;
@@ -60,6 +61,7 @@ final class Signals {
 
     // Classic CAN bus 0. Layouts from opendbc at 66b40028. No CAN FD claim.
     synchronized void accept(int bus, int id, byte[] data, int pos, int size, long time) {
+        if (profile==Profile.GOLF85) return; // Isolated in Golf85. No calibration or standstill signal.
         frames++;
         if (bus!=0 || time<=0 || pos<0 || size<0 || pos>data.length-size || profile==Profile.NONE) return;
         long bits=0;

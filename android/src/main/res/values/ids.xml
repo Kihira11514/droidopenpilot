@@ -5,6 +5,15 @@
     <item type="id" name="camera" />
     <item type="id" name="open_video" />
     <item type="id" name="panda" />
+    <item type="id" name="diagnostics" />
+    <item type="id" name="obd_host" />
+    <item type="id" name="obd_port" />
+    <item type="id" name="obd_adapter" />
+    <item type="id" name="obd_vehicle" />
+    <item type="id" name="obd_stop" />
+    <item type="id" name="vehicle_report" />
+    <item type="id" name="vehicle_demo" />
+    <item type="id" name="vehicle_log" />
     <item type="id" name="settings" />
     <item type="id" name="networks" />
     <item type="id" name="video_lens" />

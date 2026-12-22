@@ -34,7 +34,11 @@ final class VehicleSpecs {
         if (fields.length!=3) return null;
         Spec spec=byName.get(fields[0]);
         if (spec==null) return null;
-        String source=spec.profile()==Signals.Profile.BMW_FORK ? "BMW-E8x-E9x" : "openpilot";
+        String source=switch(spec.profile()) {
+            case BMW_FORK -> "BMW-E8x-E9x";
+            case GOLF85 -> "Droidpilot";
+            default -> "openpilot";
+        };
         return Arrays.asList(fields[2].split(", ")).contains(source) ? spec : null;
     }
 

@@ -2,14 +2,19 @@ package dev.droidopenpilot.vision;
 
 import java.io.IOException;
 
-/** Streaming decoder for Black Panda USB CAN packet version 4 (6-byte header). */
+/** Streaming decoder for Panda USB CAN packet version 4 (6-byte header). */
 final class PandaCan {
     private static final int[] LENGTHS = {0,1,2,3,4,5,6,7,8,12,16,20,24,32,48,64};
     private final byte[] packet = new byte[70];
     interface Receiver { void packet(int bus, int id, byte[] data, int start, int n); }
     private final Receiver receiver;
+    private final Receiver fdReceiver;
     PandaCan() { this(null); }
-    PandaCan(Receiver receiver) { this.receiver = receiver; }
+    PandaCan(Receiver receiver) { this(receiver,null); }
+    PandaCan(Receiver receiver, Receiver fdReceiver) {
+        this.receiver = receiver;
+        this.fdReceiver = fdReceiver;
+    }
     private int used, size;
     final int[] counts = new int[8];
     int received, returned, rejected, lastBus, lastAddress, lastLength;
@@ -34,9 +39,12 @@ final class PandaCan {
             lastLength = size - 6;
             counts[lastBus]++;
             received++;
-            // Ignore returned, rejected, extended and FD packets even when the low bits match.
-            if (receiver != null && (header & 4) == 0 && (packet[0] & 1) == 0 && lastLength <= 8)
-                receiver.packet(lastBus, lastAddress, packet, 6, lastLength);
+            if ((header & 4) != 0) continue;
+            // On older packet-v4 firmware bit 0 was reserved, so >8 bytes alone also
+            // identifies FD. A short packet with bit 0 set cannot feed Classic consumers.
+            if ((packet[0]&1)!=0 || lastLength>8) {
+                if (fdReceiver!=null) fdReceiver.packet(lastBus,lastAddress,packet,6,lastLength);
+            } else if (lastLength<=8 && receiver!=null) receiver.packet(lastBus,lastAddress,packet,6,lastLength);
         }
     }
 

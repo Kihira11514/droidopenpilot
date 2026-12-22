@@ -121,6 +121,8 @@ def write_platforms(rows):
         found.setdefault(name,set()).add((identifier,base,profile))
   if set(found) != eligible or any(len(v) != 1 for v in found.values()):
     raise ValueError(f'Check platform coverage or ambiguous records: {eligible-set(found)}')
+  # VW Japan VPR25-002: hatchback only. This local profile never supplies live signals.
+  found['Volkswagen Golf 8.5 日本仕様 2025'] = {('Golf 8.5 診断専用', 2.62, 'GOLF85')}
   count=0
   with (HERE / 'src/main/assets/platforms.tsv').open('w') as f:
     for name, choices in sorted(found.items()):
@@ -163,6 +165,7 @@ def main():
       for row in vehicles(source(tag, 'docs/CARS.md')):
         add(row, tag)
   add(('BMW E9x / E8x', '受信定義のみ'), 'opendbc')
+  add(('Volkswagen Golf 8.5 日本仕様 2025', 'ゴルフ8.5 ハッチバック / MIB4 / 実車未確認'), 'Droidpilot')
   for platform in ('MQB', 'MQB Evo', 'MEB', 'MEB 2024', 'PQ', 'MLB'):
     add(('Volkswagen ' + platform, '受信定義のみ'), 'opendbc')
   path = HERE / 'src/main/assets/vehicles.tsv'
